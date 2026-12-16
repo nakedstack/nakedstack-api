@@ -1,0 +1,118 @@
+using Npgsql;
+
+namespace NakedStack.Api.Data;
+
+/// <summary>Crea e aggiorna lo schema del database all'avvio.</summary>
+public static class SchemaInitializer
+{
+    private static readonly Dictionary<string, string[]> ExpectedTables = new()
+    {
+        ["pages"] = new[] { "id", "title", "parent_id", "icon", "cover", "is_favorite", "created_at", "updated_at", "deleted_at" },
+        ["blocks"] = new[] { "id", "page_id", "parent_block_id", "type", "content", "position", "created_at", "updated_at" },
+        ["concept_maps"] = new[] { "id", "topic_id", "language", "version", "payload", "created_at" },
+    };
+
+    public static async Task InitializeAsync(CancellationToken ct = default)
+    {
+        await using var connection = await Db.DataSource.OpenConnectionAsync(ct);
+
+        // Migrazione additiva: aggiunge deleted_at senza perdere dati esistenti.
+        await using (var migration = new NpgsqlCommand("""
+            DO $$ BEGIN
+              IF EXISTS (
+                SELECT 1 FROM information_schema.tables WHERE table_name = 'pages'
+              ) AND NOT EXISTS (
+                SELECT 1 FROM information_schema.columns
+                WHERE table_name = 'pages' AND column_name = 'deleted_at'
+              ) THEN
+                ALTER TABLE pages ADD COLUMN deleted_at TIMESTAMPTZ DEFAULT NULL;
+              END IF;
+            END $$;
+            """, connection))
+        {
+            await migration.ExecuteNonQueryAsync(ct);
+        }
+
+        foreach (var table in ExpectedTables.Keys)
+        {
+            await DropIfSchemaMismatchAsync(connection, table, ExpectedTables[table], ct);
+        }
+
+        await using var create = new NpgsqlCommand("""
+            CREATE TABLE IF NOT EXISTS pages (
+              id          UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+              title       TEXT        NOT NULL DEFAULT 'Untitled',
+              parent_id   UUID        REFERENCES pages(id) ON DELETE SET NULL,
+              icon        TEXT,
+              cover       TEXT,
+              is_favorite BOOLEAN     NOT NULL DEFAULT false,
+              deleted_at  TIMESTAMPTZ DEFAULT NULL,
+              created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+              updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_pages_parent ON pages(parent_id);
+
+            CREATE TABLE IF NOT EXISTS blocks (
+              id              UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+              page_id         UUID        NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
+              parent_block_id UUID        REFERENCES blocks(id) ON DELETE CASCADE,
+              type            TEXT        NOT NULL,
+              content         JSONB       NOT NULL DEFAULT '{}',
+              position        INTEGER     NOT NULL DEFAULT 0,
+              created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+              updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_blocks_page_id  ON blocks(page_id);
+            CREATE INDEX IF NOT EXISTS idx_blocks_position ON blocks(page_id, position);
+
+            CREATE TABLE IF NOT EXISTS concept_maps (
+              id         BIGSERIAL   PRIMARY KEY,
+              topic_id   TEXT        NOT NULL,
+              language   TEXT        NOT NULL DEFAULT 'it',
+              version    INT         NOT NULL DEFAULT 1,
+              payload    JSONB       NOT NULL,
+              created_at TIMESTAMPTZ DEFAULT NOW(),
+              UNIQUE (topic_id, language, version)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_concept_maps_created_at ON concept_maps(created_at DESC);
+            """, connection);
+        await create.ExecuteNonQueryAsync(ct);
+    }
+
+    private static async Task DropIfSchemaMismatchAsync(
+        NpgsqlConnection connection,
+        string tableName,
+        string[] expectedColumns,
+        CancellationToken ct)
+    {
+        await using (var exists = new NpgsqlCommand(
+            "SELECT 1 FROM information_schema.tables WHERE table_name = $1", connection))
+        {
+            exists.Parameters.AddWithValue(tableName);
+            var found = await exists.ExecuteScalarAsync(ct);
+            if (found is null) return;
+        }
+
+        var existing = new HashSet<string>();
+        await using (var columns = new NpgsqlCommand(
+            "SELECT column_name FROM information_schema.columns WHERE table_name = $1", connection))
+        {
+            columns.Parameters.AddWithValue(tableName);
+            await using var reader = await columns.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                existing.Add(reader.GetString(0));
+            }
+        }
+
+        var missing = expectedColumns.Where(c => !existing.Contains(c)).ToArray();
+        if (missing.Length == 0) return;
+
+        Console.WriteLine($"[db] {tableName}: struttura obsoleta (mancano: {string.Join(", ", missing)}), ricreazione...");
+        await using var drop = new NpgsqlCommand($"DROP TABLE IF EXISTS {tableName} CASCADE", connection);
+        await drop.ExecuteNonQueryAsync(ct);
+    }
+}

@@ -1,0 +1,133 @@
+using System.Text.Json;
+using NakedStack.Contracts;
+using NakedStack.Contracts.Pages;
+
+namespace NakedStack.Api.Data;
+
+/// <summary>Query sui blocchi delle pagine.</summary>
+public static class BlocksRepository
+{
+    private static Block ReadBlock(Npgsql.NpgsqlDataReader reader) => new()
+    {
+        Id = reader.Uuid("id").ToString(),
+        PageId = reader.Uuid("page_id").ToString(),
+        ParentBlockId = reader.NullableUuid("parent_block_id")?.ToString(),
+        Type = reader.Str("type"),
+        Content = JsonSerializer.Deserialize<BlockContent>(reader.Str("content"), NakedStackJson.Options) ?? new BlockContent(),
+        Position = reader.Int("position"),
+        CreatedAt = reader.TimestampMs("created_at"),
+        UpdatedAt = reader.TimestampMs("updated_at"),
+    };
+
+    public static async Task<List<Block>> GetBlocksAsync(string pageId, CancellationToken ct = default)
+    {
+        var result = new List<Block>();
+        if (!Guid.TryParse(pageId, out var guid)) return result;
+        await using var cmd = Db.DataSource.CreateCommand(
+            "SELECT * FROM blocks WHERE page_id = $1 ORDER BY position ASC");
+        cmd.Parameters.AddWithValue(guid);
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct)) result.Add(ReadBlock(reader));
+        return result;
+    }
+
+    public static async Task<Block> CreateBlockAsync(CreateBlockRequest data, CancellationToken ct = default)
+    {
+        var pageId = Guid.Parse(data.PageId);
+        Guid? parentId = Guid.TryParse(data.ParentBlockId, out var parsedParent) ? parsedParent : null;
+        var position = data.Position ?? await NextPositionAsync(pageId, parentId, ct);
+
+        await using var cmd = Db.DataSource.CreateCommand("""
+            INSERT INTO blocks (page_id, parent_block_id, type, content, position)
+            VALUES ($1, $2, $3, $4::jsonb, $5)
+            RETURNING *
+            """);
+        cmd.Parameters.AddWithValue(pageId);
+        cmd.Parameters.AddWithValue((object?)parentId ?? DBNull.Value);
+        cmd.Parameters.AddWithValue(data.Type);
+        cmd.Parameters.AddWithValue(JsonSerializer.Serialize(data.Content ?? new BlockContent(), NakedStackJson.Options));
+        cmd.Parameters.AddWithValue(position);
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        await reader.ReadAsync(ct);
+        return ReadBlock(reader);
+    }
+
+    public static async Task<Block?> UpdateBlockAsync(string id, UpdateBlockRequest data, CancellationToken ct = default)
+    {
+        if (!Guid.TryParse(id, out var guid)) return null;
+
+        var fields = new List<string>();
+        var values = new List<object>();
+        var index = 1;
+
+        if (data.Content is not null)
+        {
+            fields.Add($"content = ${index++}::jsonb");
+            values.Add(JsonSerializer.Serialize(data.Content, NakedStackJson.Options));
+        }
+        if (data.Type is not null)
+        {
+            fields.Add($"type = ${index++}");
+            values.Add(data.Type);
+        }
+
+        fields.Add("updated_at = now()");
+        values.Add(guid);
+
+        await using var cmd = Db.DataSource.CreateCommand(
+            $"UPDATE blocks SET {string.Join(", ", fields)} WHERE id = ${index} RETURNING *");
+        foreach (var value in values) cmd.Parameters.AddWithValue(value);
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        return await reader.ReadAsync(ct) ? ReadBlock(reader) : null;
+    }
+
+    public static async Task DeleteBlockAsync(string id, CancellationToken ct = default)
+    {
+        if (!Guid.TryParse(id, out var guid)) return;
+        await using var cmd = Db.DataSource.CreateCommand("DELETE FROM blocks WHERE id = $1");
+        cmd.Parameters.AddWithValue(guid);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>Riassegna posizioni sequenziali secondo l'ordine fornito, in transazione.</summary>
+    public static async Task ReorderBlocksAsync(string pageId, List<string> orderedIds, CancellationToken ct = default)
+    {
+        if (!Guid.TryParse(pageId, out var pageGuid)) return;
+        await using var connection = await Db.DataSource.OpenConnectionAsync(ct);
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+        try
+        {
+            for (var i = 0; i < orderedIds.Count; i++)
+            {
+                if (!Guid.TryParse(orderedIds[i], out var blockGuid)) continue;
+                await using var cmd = new Npgsql.NpgsqlCommand("""
+                    UPDATE blocks SET position = $1, updated_at = now()
+                    WHERE id = $2 AND page_id = $3
+                    """, connection, transaction);
+                cmd.Parameters.AddWithValue(i);
+                cmd.Parameters.AddWithValue(blockGuid);
+                cmd.Parameters.AddWithValue(pageGuid);
+                await cmd.ExecuteNonQueryAsync(ct);
+            }
+            await transaction.CommitAsync(ct);
+        }
+        catch
+        {
+            await transaction.RollbackAsync(ct);
+            throw;
+        }
+    }
+
+    private static async Task<int> NextPositionAsync(Guid pageId, Guid? parentId, CancellationToken ct)
+    {
+        await using var cmd = Db.DataSource.CreateCommand("""
+            SELECT COALESCE(MAX(position), -1) + 1 AS next
+            FROM blocks
+            WHERE page_id = $1 AND parent_block_id IS NOT DISTINCT FROM $2
+            """);
+        cmd.Parameters.AddWithValue(pageId);
+        cmd.Parameters.AddWithValue((object?)parentId ?? DBNull.Value);
+        var result = await cmd.ExecuteScalarAsync(ct);
+        return Convert.ToInt32(result);
+    }
+}

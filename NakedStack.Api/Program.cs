@@ -1,0 +1,59 @@
+using NakedStack.Api.Ai;
+using NakedStack.Api.Data;
+using NakedStack.Api.Endpoints;
+using NakedStack.Contracts;
+
+var builder = WebApplication.CreateBuilder(args);
+
+builder.Services.ConfigureHttpJsonOptions(options =>
+{
+    options.SerializerOptions.PropertyNamingPolicy = NakedStackJson.Options.PropertyNamingPolicy;
+    options.SerializerOptions.DefaultIgnoreCondition = NakedStackJson.Options.DefaultIgnoreCondition;
+    options.SerializerOptions.PropertyNameCaseInsensitive = true;
+});
+
+builder.Services.AddHttpClient<DeepSeekClient>();
+
+var allowedOrigins = (builder.Configuration["CORS_ORIGINS"] ?? "http://localhost:3000")
+    .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+builder.Services.AddCors(options =>
+{
+    options.AddDefaultPolicy(policy => policy
+        .WithOrigins(allowedOrigins)
+        .AllowAnyHeader()
+        .AllowAnyMethod());
+});
+
+var app = builder.Build();
+
+app.UseCors();
+
+// Gestione errori uniforme: risponde sempre con { error: "..." }.
+app.Use(async (context, next) =>
+{
+    try
+    {
+        await next();
+    }
+    catch (Exception ex)
+    {
+        app.Logger.LogError(ex, "Unhandled error on {Path}", context.Request.Path);
+        if (!context.Response.HasStarted)
+        {
+            context.Response.StatusCode = StatusCodes.Status500InternalServerError;
+            context.Response.ContentType = "application/json";
+            await context.Response.WriteAsJsonAsync(new NakedStack.Contracts.Legacy.ErrorResponse { Error = ex.Message });
+        }
+    }
+});
+
+await SchemaInitializer.InitializeAsync();
+
+app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
+app.MapPagesEndpoints();
+app.MapBlocksEndpoints();
+app.MapAiEndpoints();
+app.MapConceptMapEndpoints();
+
+app.Run();
