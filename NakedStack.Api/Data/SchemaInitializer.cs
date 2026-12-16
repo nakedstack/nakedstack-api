@@ -10,6 +10,7 @@ public static class SchemaInitializer
         ["pages"] = new[] { "id", "title", "parent_id", "icon", "cover", "is_favorite", "created_at", "updated_at", "deleted_at" },
         ["blocks"] = new[] { "id", "page_id", "parent_block_id", "type", "content", "position", "created_at", "updated_at" },
         ["concept_maps"] = new[] { "id", "topic_id", "language", "version", "payload", "created_at" },
+        ["node_descriptions"] = new[] { "id", "concept_map_id", "node_id", "version", "node_label", "node_group", "description", "created_at" },
     };
 
     public static async Task InitializeAsync(CancellationToken ct = default)
@@ -78,6 +79,20 @@ public static class SchemaInitializer
             );
 
             CREATE INDEX IF NOT EXISTS idx_concept_maps_created_at ON concept_maps(created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS node_descriptions (
+              id             BIGSERIAL PRIMARY KEY,
+              concept_map_id BIGINT NOT NULL REFERENCES concept_maps(id) ON DELETE CASCADE,
+              node_id        TEXT NOT NULL,
+              version        INT NOT NULL DEFAULT 1,
+              node_label     TEXT NOT NULL DEFAULT '',
+              node_group     TEXT NOT NULL DEFAULT '',
+              description    TEXT NOT NULL,
+              created_at     TIMESTAMPTZ DEFAULT NOW(),
+              UNIQUE (concept_map_id, node_id, version)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_node_descriptions_created_at ON node_descriptions(created_at DESC);
             """, connection);
         await create.ExecuteNonQueryAsync(ct);
     }

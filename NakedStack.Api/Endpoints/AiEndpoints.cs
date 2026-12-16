@@ -2,6 +2,7 @@ using NakedStack.Api.Ai;
 using NakedStack.Api.Data;
 using NakedStack.Contracts.Ai;
 using NakedStack.Contracts.Chat;
+using NakedStack.Contracts.ConceptMap;
 using NakedStack.Contracts.Legacy;
 using NakedStack.Contracts.Pages;
 
@@ -42,7 +43,73 @@ public static class AiEndpoints
                 return ApiResults.BadRequest("block_ops are required");
 
             var all = await BlocksRepository.ApplyOpsAsync(id, body.BlockOps, ct);
-            return Results.Ok(new BlocksResponse { Blocks = all });
+            return Results.Ok(new BlocksResponse { Blocks = all, IsEmpty = BlocksRepository.IsEmptyPage(all) });
+        });
+
+        // Descrizione AI di un nodo della mappa concettuale, con cache su DB.
+        app.MapPost("/api/node-description", async (NodeDescriptionRequest body, DeepSeekClient client, CancellationToken ct) =>
+        {
+            if (string.IsNullOrWhiteSpace(body.NodeLabel)) return ApiResults.BadRequest("nodeLabel is required");
+            if (body.ConceptMapId <= 0 || string.IsNullOrWhiteSpace(body.NodeId))
+                return ApiResults.BadRequest("conceptMapId and nodeId are required for caching");
+
+            if (!body.Regenerate)
+            {
+                var cached = await NodeDescriptionsRepository.GetAsync(body.ConceptMapId, body.NodeId, ct);
+                if (cached is not null) return Results.Ok(new NodeDescriptionResponse { Description = cached, Cached = true });
+            }
+
+            var langName = Prompts.LanguageName(body.Language);
+            var detailInst = body.DetailLevel switch
+            {
+                "intermedio" => "Spiega con dettaglio tecnico moderato, per persone con conoscenze informatiche di base.",
+                "avanzato" => "Spiega in profondità, includendo dettagli implementativi, casi limite, e considerazioni architetturali.",
+                _ => "Spiega in modo semplice e accessibile, adatto a un pubblico generico. Usa analogie quotidiane.",
+            };
+            var parentContext = body.ParentNodes.Count > 0
+                ? string.Join('\n', body.ParentNodes.Select(p => $"- \"{p.Label}\" (relazione: {p.Relation})"))
+                : "Nessun nodo collegato.";
+            var chatSnippet = string.IsNullOrWhiteSpace(body.ChatContext)
+                ? string.Empty
+                : $"\n\nCRONOLOGIA CHAT RECENTE (per contesto):\n{body.ChatContext[..Math.Min(1500, body.ChatContext.Length)]}";
+
+            var systemPrompt = $"""
+                Sei un esperto che genera descrizioni concise e dettagliate di singoli concetti all'interno di una mappa concettuale.
+
+                REGOLE:
+                1. Rispondi ESCLUSIVAMENTE in {langName}.
+                2. {detailInst}
+                3. Scrivi 2-3 paragrafi brevi (massimo 200 parole totali).
+                4. NON usare elenchi puntati. Usa prosa fluida.
+                5. NON usare emoji.
+                6. NON menzionare la chat o il contesto — descrivi solo il concetto.
+                7. Riferisciti al concetto nel contesto dell'argomento principale "{body.Topic}".
+                8. Usa i nodi collegati come spunti per approfondire il concetto in relazione ad essi.
+                """;
+            var userPrompt = $"""
+                Argomento principale: "{body.Topic}"
+
+                Concetto da descrivere: "{body.NodeLabel}"
+                Categoria: {body.NodeGroup}
+
+                Nodi collegati (relazioni in entrata):
+                {parentContext}
+                {chatSnippet}
+
+                Genera una descrizione dettagliata del concetto "{body.NodeLabel}" nel contesto di "{body.Topic}".
+                """;
+
+            var description = (await client.CompleteAsync(new[]
+            {
+                new DeepSeekClient.Message("system", systemPrompt),
+                new DeepSeekClient.Message("user", userPrompt),
+            }, new DeepSeekClient.CompletionOptions { Temperature = 0.5, MaxTokens = 512 }, ct)).Trim();
+
+            if (description.Length > 0)
+            {
+                await NodeDescriptionsRepository.SaveAsync(body.ConceptMapId, body.NodeId, body.NodeLabel, body.NodeGroup, description, ct);
+            }
+            return Results.Ok(new NodeDescriptionResponse { Description = description, Cached = false });
         });
 
         // Rielaborazione inline del testo selezionato: restituisce il solo testo rielaborato.

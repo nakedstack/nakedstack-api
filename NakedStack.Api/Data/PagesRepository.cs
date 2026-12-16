@@ -8,18 +8,35 @@ public static class PagesRepository
 {
     private const string Columns = "id, title, parent_id, icon, cover, is_favorite, created_at, updated_at, deleted_at";
 
-    private static Page ReadPage(Npgsql.NpgsqlDataReader reader) => new()
+    private static readonly System.Globalization.CultureInfo Italian = new("it-IT");
+
+    private static Page ReadPage(Npgsql.NpgsqlDataReader reader)
     {
-        Id = reader.Uuid("id").ToString(),
-        Title = reader.Str("title"),
-        ParentId = reader.NullableUuid("parent_id")?.ToString(),
-        Icon = reader.NullableStr("icon"),
-        Cover = reader.NullableStr("cover"),
-        IsFavorite = reader.Bool("is_favorite"),
-        CreatedAt = reader.TimestampMs("created_at"),
-        UpdatedAt = reader.TimestampMs("updated_at"),
-        DeletedAt = reader.NullableTimestampMs("deleted_at"),
-    };
+        var deletedAt = reader.NullableTimestampMs("deleted_at");
+        return new Page
+        {
+            Id = reader.Uuid("id").ToString(),
+            Title = reader.Str("title"),
+            ParentId = reader.NullableUuid("parent_id")?.ToString(),
+            Icon = reader.NullableStr("icon"),
+            Cover = reader.NullableStr("cover"),
+            IsFavorite = reader.Bool("is_favorite"),
+            CreatedAt = reader.TimestampMs("created_at"),
+            UpdatedAt = reader.TimestampMs("updated_at"),
+            DeletedAt = deletedAt,
+            DeletedAtLabel = deletedAt is null
+                ? null
+                : DateTimeOffset.FromUnixTimeMilliseconds(deletedAt.Value).ToOffset(TimeSpan.FromHours(1)).ToString("d MMMM yyyy", Italian),
+        };
+    }
+
+    /// <summary>Albero completo e preferiti (gia separati) per la sidebar.</summary>
+    public static async Task<(List<PageTreeNode> Tree, List<PageTreeNode> Favorites)> GetTreeAndFavoritesAsync(CancellationToken ct = default)
+    {
+        var tree = await GetPageTreeAsync(ct);
+        var favorites = Flatten(tree).Where(p => p.IsFavorite).ToList();
+        return (tree, favorites);
+    }
 
     public static async Task<List<Page>> GetPagesAsync(CancellationToken ct = default)
     {
@@ -207,7 +224,7 @@ public static class PagesRepository
         return string.Empty;
     }
 
-    private static List<PageTreeNode> Flatten(IEnumerable<PageTreeNode> nodes)
+    public static List<PageTreeNode> Flatten(IEnumerable<PageTreeNode> nodes)
         => nodes.SelectMany(n => new[] { n }.Concat(Flatten(n.Children))).ToList();
 
     private static Guid? ParseNullableGuid(string? value)

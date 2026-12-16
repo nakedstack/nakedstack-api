@@ -1,4 +1,5 @@
 using NakedStack.Api.Data;
+using NakedStack.Contracts.Ai;
 using NakedStack.Contracts.Pages;
 
 namespace NakedStack.Api.Endpoints;
@@ -21,16 +22,16 @@ public static class BlocksEndpoints
 
             if (!string.IsNullOrWhiteSpace(body.AfterId))
             {
-                var draft = new NakedStack.Contracts.Ai.BlockDraft { Type = body.Type, Content = body.Content ?? new BlockContent(), Text = body.Text ?? string.Empty };
-                var (created, all) = await BlocksRepository.InsertDraftsAsync(body.PageId, new List<NakedStack.Contracts.Ai.BlockDraft> { draft }, body.AfterId, ct);
+                var draft = new BlockDraft { Type = body.Type, Content = body.Content ?? new BlockContent(), Text = body.Text ?? string.Empty };
+                var (created, all) = await BlocksRepository.InsertDraftsAsync(body.PageId, new List<BlockDraft> { draft }, body.AfterId, ct);
                 var inserted = created.FirstOrDefault();
                 if (inserted is null) return ApiResults.Error("Block insert failed");
-                return Results.Json(new CreateBlockResponse { Block = inserted, Blocks = all }, statusCode: 201);
+                return Results.Json(new CreateBlockResponse { Block = inserted, Blocks = all, IsEmpty = BlocksRepository.IsEmptyPage(all) }, statusCode: 201);
             }
 
             var block = await BlocksRepository.CreateBlockAsync(body, ct);
             var blocks = await BlocksRepository.GetBlocksAsync(body.PageId, ct);
-            return Results.Json(new CreateBlockResponse { Block = block, Blocks = blocks }, statusCode: 201);
+            return Results.Json(new CreateBlockResponse { Block = block, Blocks = blocks, IsEmpty = BlocksRepository.IsEmptyPage(blocks) }, statusCode: 201);
         });
 
         // Inserisce piu blocchi (bozze AI) dopo after_id o in fondo, in un'unica transazione.
@@ -42,7 +43,7 @@ public static class BlocksEndpoints
                 return ApiResults.BadRequest("blocks are required");
 
             var (_, all) = await BlocksRepository.InsertDraftsAsync(pageId, body.Blocks, body.AfterId, ct);
-            return Results.Ok(new BlocksResponse { Blocks = all });
+            return Results.Ok(new BlocksResponse { Blocks = all, IsEmpty = BlocksRepository.IsEmptyPage(all) });
         });
 
         // Sostituisce tutti i blocchi della pagina con le bozze fornite.
@@ -54,7 +55,7 @@ public static class BlocksEndpoints
                 return ApiResults.BadRequest("blocks are required");
 
             var all = await BlocksRepository.ReplaceAllAsync(pageId, body.Blocks, ct);
-            return Results.Ok(new BlocksResponse { Blocks = all });
+            return Results.Ok(new BlocksResponse { Blocks = all, IsEmpty = BlocksRepository.IsEmptyPage(all) });
         });
 
         // Sposta active_id nella posizione di over_id e restituisce lo stato aggiornato.
@@ -64,7 +65,7 @@ public static class BlocksEndpoints
                 return ApiResults.BadRequest("page_id, active_id and over_id are required");
 
             var all = await BlocksRepository.MoveAsync(body.PageId, body.ActiveId, body.OverId, ct);
-            return Results.Ok(new BlocksResponse { Blocks = all });
+            return Results.Ok(new BlocksResponse { Blocks = all, IsEmpty = BlocksRepository.IsEmptyPage(all) });
         });
 
         blocks.MapPut("/{id}", async (string id, UpdateBlockRequest body, CancellationToken ct) =>
@@ -75,15 +76,21 @@ public static class BlocksEndpoints
             var block = await BlocksRepository.UpdateBlockAsync(id, body, ct);
             if (block is null) return ApiResults.NotFound("Block not found");
             var all = await BlocksRepository.GetBlocksAsync(block.PageId, ct);
-            return Results.Ok(new UpdateBlockResponse { Block = block, Blocks = all });
+            return Results.Ok(new UpdateBlockResponse { Block = block, Blocks = all, IsEmpty = BlocksRepository.IsEmptyPage(all) });
         });
 
+        // Elimina il blocco; se era l'ultimo, ricrea un paragrafo vuoto come segnaposto.
         blocks.MapDelete("/{id}", async (string id, CancellationToken ct) =>
         {
             var pageId = await BlocksRepository.GetPageIdAsync(id, ct);
             await BlocksRepository.DeleteBlockAsync(id, ct);
             var all = pageId is null ? new List<Block>() : await BlocksRepository.GetBlocksAsync(pageId, ct);
-            return Results.Ok(new DeleteBlockResponse { Blocks = all });
+            if (pageId is not null && all.Count == 0)
+            {
+                await BlocksRepository.CreateBlockAsync(new CreateBlockRequest { PageId = pageId, Type = BlockTypes.Paragraph, Position = 0 }, ct);
+                all = await BlocksRepository.GetBlocksAsync(pageId, ct);
+            }
+            return Results.Ok(new DeleteBlockResponse { Blocks = all, IsEmpty = BlocksRepository.IsEmptyPage(all) });
         });
     }
 }

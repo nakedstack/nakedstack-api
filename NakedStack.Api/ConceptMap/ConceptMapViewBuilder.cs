@@ -2,7 +2,7 @@ using NakedStack.Contracts.ConceptMap;
 
 namespace NakedStack.Api.ConceptMap;
 
-/// <summary>Trasforma il payload persistito in una vista pronta al rendering: colori, dimensioni e posizioni.</summary>
+/// <summary>Trasforma il payload persistito in una vista pronta al rendering: colori, dimensioni, posizioni e dati per il grafo.</summary>
 public static class ConceptMapViewBuilder
 {
     private static readonly Dictionary<string, string> GroupColors = new()
@@ -31,41 +31,76 @@ public static class ConceptMapViewBuilder
                 ? HierarchicalLayout.Compute(payload.Nodes, payload.Edges)
                 : RadialLayout.Compute(payload.Nodes, payload.Edges);
 
-        var nodes = payload.Nodes.Select(n =>
-        {
-            positions.TryGetValue(n.Id, out var pos);
-            return new PositionedNode
-            {
-                Id = n.Id,
-                Label = n.Label,
-                Group = n.Group,
-                X = pos?.X ?? 0,
-                Y = pos?.Y ?? 0,
-                Width = LayoutConstants.NodeWidth,
-                Height = LayoutConstants.NodeHeight,
-                Color = GroupColors.TryGetValue(n.Group, out var color) ? color : DefaultColor,
-            };
-        }).ToList();
-
-        var edges = payload.Edges.Select((e, i) => new PositionedEdge
+        var edges = payload.Edges.Select((e, i) => new FlowEdge
         {
             Id = $"e-{e.Source}-{e.Target}-{i}",
             Source = e.Source,
             Target = e.Target,
-            Relation = e.Relation,
-            Color = EdgeColor,
+            Data = new FlowEdgeData { Relation = e.Relation, EdgeColor = EdgeColor },
         }).ToList();
+
+        // Per ogni nodo: archi antenati (BFS all'indietro) da evidenziare quando selezionato o in hover.
+        var incoming = new Dictionary<string, List<FlowEdge>>();
+        foreach (var edge in edges)
+        {
+            if (!incoming.TryGetValue(edge.Target, out var list)) incoming[edge.Target] = list = new List<FlowEdge>();
+            list.Add(edge);
+        }
+
+        var nodes = payload.Nodes.Select(n =>
+        {
+            positions.TryGetValue(n.Id, out var pos);
+            var color = GroupColors.TryGetValue(n.Group, out var c) ? c : DefaultColor;
+            return new FlowNode
+            {
+                Id = n.Id,
+                Position = new NodePosition { X = pos?.X ?? 0, Y = pos?.Y ?? 0 },
+                Data = new FlowNodeData
+                {
+                    Label = n.Label,
+                    Group = n.Group,
+                    Description = n.Group,
+                    Color = color,
+                    TextColor = "#FFFFFF",
+                    BorderColor = "#FFFFFF",
+                    HighlightEdgeIds = TraceAncestorEdges(n.Id, incoming),
+                },
+            };
+        }).ToList();
+
+        var legend = GroupColors.Select(kv => new LegendEntry { Group = kv.Key, Color = kv.Value }).ToList();
 
         return new ConceptMapView
         {
             Topic = payload.Topic,
             Nodes = nodes,
             Edges = edges,
+            Legend = legend,
             ConceptMapId = conceptMapId,
             Version = version,
             Versions = versions,
             Cached = cached,
             Layout = layout,
         };
+    }
+
+    private static List<string> TraceAncestorEdges(string startId, Dictionary<string, List<FlowEdge>> incoming)
+    {
+        var edgeIds = new List<string>();
+        var queue = new Queue<string>();
+        var visited = new HashSet<string>();
+        queue.Enqueue(startId);
+        while (queue.Count > 0)
+        {
+            var current = queue.Dequeue();
+            if (!visited.Add(current)) continue;
+            if (!incoming.TryGetValue(current, out var list)) continue;
+            foreach (var edge in list)
+            {
+                if (!edgeIds.Contains(edge.Id)) edgeIds.Add(edge.Id);
+                if (!visited.Contains(edge.Source)) queue.Enqueue(edge.Source);
+            }
+        }
+        return edgeIds;
     }
 }

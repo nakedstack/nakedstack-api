@@ -25,6 +25,10 @@ public static class BlocksRepository
         };
     }
 
+    /// <summary>True quando la pagina contiene solo un paragrafo vuoto (mostra i suggerimenti di avvio).</summary>
+    public static bool IsEmptyPage(IReadOnlyList<Block> blocks)
+        => blocks.Count == 1 && blocks[0].Type == BlockTypes.Paragraph && string.IsNullOrEmpty(blocks[0].Text);
+
     public static async Task<List<Block>> GetBlocksAsync(string pageId, CancellationToken ct = default)
     {
         var result = new List<Block>();
