@@ -17,6 +17,12 @@ public static class SchemaInitializer
     {
         await using var connection = await Db.DataSource.OpenConnectionAsync(ct);
 
+        // Estensione pgvector per la memoria vettoriale (RAG).
+        await using (var vectorExtension = new NpgsqlCommand("CREATE EXTENSION IF NOT EXISTS vector;", connection))
+        {
+            await vectorExtension.ExecuteNonQueryAsync(ct);
+        }
+
         // Migrazione additiva: aggiunge deleted_at senza perdere dati esistenti.
         await using (var migration = new NpgsqlCommand("""
             DO $$ BEGIN
@@ -93,6 +99,22 @@ public static class SchemaInitializer
             );
 
             CREATE INDEX IF NOT EXISTS idx_node_descriptions_created_at ON node_descriptions(created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS rag_chunks (
+              id          BIGSERIAL PRIMARY KEY,
+              source_type TEXT NOT NULL,
+              source_id   TEXT NOT NULL,
+              page_id     UUID REFERENCES pages(id) ON DELETE CASCADE,
+              title       TEXT NOT NULL DEFAULT '',
+              content     TEXT NOT NULL,
+              embedding   vector(1024) NOT NULL,
+              created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+              updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+              UNIQUE (source_type, source_id)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_rag_chunks_page ON rag_chunks(page_id);
+            CREATE INDEX IF NOT EXISTS idx_rag_chunks_embedding ON rag_chunks USING hnsw (embedding vector_cosine_ops);
             """, connection);
         await create.ExecuteNonQueryAsync(ct);
     }

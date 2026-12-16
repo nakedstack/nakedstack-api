@@ -2,6 +2,7 @@ using NakedStack.Api.Ai;
 using NakedStack.Api.Configuration;
 using NakedStack.Api.Data;
 using NakedStack.Api.Endpoints;
+using NakedStack.Api.Rag;
 using NakedStack.Contracts;
 
 // Carica .env (chiave DeepSeek, DATABASE_URL, CORS) prima di costruire l'applicazione.
@@ -18,6 +19,9 @@ builder.Services.ConfigureHttpJsonOptions(options =>
 });
 
 builder.Services.AddHttpClient<LlmClient>();
+builder.Services.AddHttpClient<EmbeddingsClient>();
+builder.Services.AddHttpClient<JevClient>();
+builder.Services.AddSingleton<RagService>();
 
 var allowedOrigins = (builder.Configuration["CORS_ORIGINS"] ?? "http://localhost:3000")
     .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
@@ -60,5 +64,6 @@ app.MapPagesEndpoints();
 app.MapBlocksEndpoints();
 app.MapAiEndpoints();
 app.MapConceptMapEndpoints();
+app.MapRagEndpoints();
 
 app.Run();

@@ -5,29 +5,25 @@ using System.Text.Json.Serialization;
 
 namespace NakedStack.Api.Ai;
 
-/// <summary>Ruoli del modello: generazione di contenuto e decisione.</summary>
+/// <summary>Ruoli del modello di generazione testo.</summary>
 public static class LlmRoles
 {
-    /// <summary>Generazione di testo: chat, ricerca, espansione.</summary>
+    /// <summary>Generazione di testo: chat, ricerca, espansione, mappe, titoli, descrizioni.</summary>
     public const string Chat = "chat";
-
-    /// <summary>Decisioni e output strutturati: azioni AI sulla pagina, mappe concettuali, titoli, suggerimenti, descrizioni nodo.</summary>
-    public const string Decision = "decision";
 }
 
 /// <summary>
 /// Client per l'API chat completions compatibile OpenAI (OpenRouter di default).
+/// Le decisioni (pertinenza RAG, scelta azione) sono delegate a JevClient (/decisions).
 /// Configurazione da ambiente/.env:
 ///   LLM_BASE_URL (default https://openrouter.ai/api/v1)
 ///   LLM_API_KEY (fallback OPENROUTER_API_KEY, DEEPSEEK_API_KEY)
 ///   LLM_MODEL_CHAT (default deepseek/deepseek-chat)
-///   LLM_MODEL_DECISION (default typesafe/jev-router, il modello che prende le decisioni)
 /// </summary>
 public sealed class LlmClient
 {
     private const string DefaultBaseUrl = "https://openrouter.ai/api/v1";
     private const string DefaultChatModel = "deepseek/deepseek-chat";
-    private const string DefaultDecisionModel = "typesafe/jev-router";
 
     private readonly HttpClient _http;
     private readonly IConfiguration _configuration;
@@ -50,15 +46,9 @@ public sealed class LlmClient
     private string ResolveBaseUrl()
         => (_configuration["LLM_BASE_URL"] ?? Environment.GetEnvironmentVariable("LLM_BASE_URL") ?? DefaultBaseUrl).TrimEnd('/');
 
-    /// <summary>Modello per ruolo: chat (generazione) o decision (JEV).</summary>
+    /// <summary>Modello di generazione testo.</summary>
     public string ResolveModel(string role)
     {
-        if (role == LlmRoles.Decision)
-        {
-            return _configuration["LLM_MODEL_DECISION"]
-                ?? Environment.GetEnvironmentVariable("LLM_MODEL_DECISION")
-                ?? DefaultDecisionModel;
-        }
         return _configuration["LLM_MODEL_CHAT"]
             ?? _configuration["LLM_MODEL"]
             ?? Environment.GetEnvironmentVariable("LLM_MODEL_CHAT")

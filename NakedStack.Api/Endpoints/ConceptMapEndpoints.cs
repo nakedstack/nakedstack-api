@@ -54,9 +54,9 @@ public static class ConceptMapEndpoints
             }
 
             var prompt = Prompts.BuildConceptMapPrompt(body.Topic, lang);
-            // Decisione: il modello sceglie nodi e relazioni della mappa (JEV).
+            // Generazione: il modello chat produce il JSON con nodi e relazioni della mappa.
             var raw = await client.CompleteAsync(new[] { new LlmClient.Message("user", prompt) },
-                new LlmClient.CompletionOptions { Temperature = 0.6, MaxTokens = 2048, JsonObject = true, Role = LlmRoles.Decision }, ct);
+                new LlmClient.CompletionOptions { Temperature = 0.6, MaxTokens = 2048, JsonObject = true }, ct);
 
             ConceptMapPayload payload;
             try

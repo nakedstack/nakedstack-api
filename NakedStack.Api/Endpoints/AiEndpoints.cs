@@ -1,11 +1,13 @@
 using NakedStack.Api.Ai;
 using NakedStack.Api.Data;
+using NakedStack.Api.Rag;
 using NakedStack.Api.Rendering;
 using NakedStack.Contracts.Ai;
 using NakedStack.Contracts.Chat;
 using NakedStack.Contracts.ConceptMap;
 using NakedStack.Contracts.Legacy;
 using NakedStack.Contracts.Pages;
+using NakedStack.Contracts.Rag;
 
 namespace NakedStack.Api.Endpoints;
 
@@ -14,33 +16,58 @@ public static class AiEndpoints
 {
     public static void MapAiEndpoints(this WebApplication app)
     {
-        app.MapPost("/api/pages/{id}/ai", async (string id, PageAiRequest body, LlmClient client, CancellationToken ct) =>
+        // Pannello AI della pagina. Con action "auto" JEV decide l'azione (chat, generate, append, rewrite).
+        app.MapPost("/api/pages/{id}/ai", async (string id, PageAiRequest body, LlmClient client, JevClient jev, RagService rag, CancellationToken ct) =>
         {
             if (string.IsNullOrWhiteSpace(body.Message)) return ApiResults.BadRequest("message is required");
 
             var page = await PagesRepository.GetPageAsync(id, ct);
             var blocks = await BlocksRepository.GetBlocksAsync(id, ct);
-            var systemPrompt = BlockPrompts.BuildPrompt(body.Action, body.Language, body.DetailLevel, page?.Title ?? string.Empty, blocks);
+            var action = body.Action;
+            string? decidedAction = null;
+
+            if (action == AiActions.Auto)
+            {
+                var state = $"Titolo pagina: {page?.Title ?? string.Empty}\n\nContenuto attuale:\n{BlockPrompts.SerializeBlocksForAi(blocks)}\n\nRichiesta utente: {body.Message}";
+                var (choice, _) = await jev.ChoiceAsync(state, "Quale azione e piu adatta per soddisfare la richiesta dell'utente?", new Dictionary<string, string>
+                {
+                    ["chat"] = "l'utente fa una domanda o chiede una spiegazione, senza voler modificare la pagina",
+                    ["generate"] = "l'utente vuole generare nuovo contenuto da aggiungere alla pagina",
+                    ["append"] = "l'utente vuole aggiungere informazioni specifiche alla pagina",
+                    ["rewrite"] = "l'utente vuole riscrivere o riorganizzare tutto il contenuto della pagina",
+                }, ct);
+                action = choice is "chat" or "generate" or "append" or "rewrite" ? choice : AiActions.Chat;
+                decidedAction = action;
+            }
+
+            var systemPrompt = BlockPrompts.BuildPrompt(action, body.Language, body.DetailLevel, page?.Title ?? string.Empty, blocks);
+
+            // RAG: recupera dalla memoria vettoriale i passaggi pertinenti alla richiesta.
+            var (_, ragContext) = await rag.RetrieveContextAsync(body.Message, 5, ct);
+            if (ragContext.Length > 0)
+            {
+                systemPrompt += $"\n\n{ragContext}";
+            }
 
             var messages = new List<LlmClient.Message> { new("system", systemPrompt) };
             messages.AddRange(body.History.Select(m => new LlmClient.Message(m.Role, m.Content)));
             messages.Add(new LlmClient.Message("user", body.Message));
 
-            // Decisione: il modello sceglie quali blocchi creare o modificare (JEV).
             var raw = await client.CompleteAsync(messages, new LlmClient.CompletionOptions
             {
-                Temperature = body.Action == AiActions.Chat ? 0.7 : 0.4,
+                Temperature = action == AiActions.Chat ? 0.7 : 0.4,
                 MaxTokens = 4096,
-                Role = LlmRoles.Decision,
+                Role = LlmRoles.Chat,
             }, ct);
 
             var response = BlockPrompts.ParseResponse(raw);
             response.Preview = BuildPreview(response.BlockOps);
+            response.DecidedAction = decidedAction;
             return Results.Ok(response);
         });
 
         // Applica le operazioni proposte dall'AI e restituisce lo stato aggiornato della pagina.
-        app.MapPost("/api/pages/{id}/ai/apply", async (string id, ApplyAiOpsRequest body, CancellationToken ct) =>
+        app.MapPost("/api/pages/{id}/ai/apply", async (string id, ApplyAiOpsRequest body, RagService rag, CancellationToken ct) =>
         {
             if (string.IsNullOrWhiteSpace(id) || !Guid.TryParse(id, out _))
                 return ApiResults.BadRequest("page id is required");
@@ -48,6 +75,7 @@ public static class AiEndpoints
                 return ApiResults.BadRequest("block_ops are required");
 
             var all = await BlocksRepository.ApplyOpsAsync(id, body.BlockOps, ct);
+            await rag.IndexPageSafeAsync(id);
             return Results.Ok(new BlocksResponse { Blocks = all, IsEmpty = BlocksRepository.IsEmptyPage(all) });
         });
 
@@ -80,36 +108,48 @@ public static class AiEndpoints
             return Results.Ok(new InlineAiResponse { Text = text });
         });
 
-        app.MapPost("/api/pages/{id}/chat", async (string id, PageChatRequest body, LlmClient client, CancellationToken ct) =>
+        // Chat sulla pagina: contesto pagina + conoscenza recuperata dalla memoria vettoriale.
+        app.MapPost("/api/pages/{id}/chat", async (string id, PageChatRequest body, LlmClient client, RagService rag, CancellationToken ct) =>
         {
             if (string.IsNullOrWhiteSpace(body.Message)) return ApiResults.BadRequest("message is required");
 
-            var systemPrompt = Prompts.BuildChatSystemPrompt(body.Language, body.DetailLevel, $"Page: \"{body.PageTitle}\" (id: {id})");
+            var (sources, ragContext) = await rag.RetrieveContextAsync(body.Message, 5, ct);
+            var context = $"Page: \"{body.PageTitle}\" (id: {id})";
+            if (ragContext.Length > 0) context += $"\n\n{ragContext}";
+            var systemPrompt = Prompts.BuildChatSystemPrompt(body.Language, body.DetailLevel, context);
+
             var messages = new List<LlmClient.Message> { new("system", systemPrompt) };
             messages.AddRange(body.History.Select(m => new LlmClient.Message(m.Role, m.Content)));
             messages.Add(new LlmClient.Message("user", body.Message));
 
             var reply = await client.CompleteAsync(messages, new LlmClient.CompletionOptions { Temperature = 0.7, MaxTokens = 2048 }, ct);
-            return Results.Ok(new PageChatResponse { Reply = reply, ReplyBlocks = MarkdownRenderer.RenderDocument(reply) });
+            await rag.IndexChatAnswerSafeAsync(id, body.Message, reply);
+            return Results.Ok(new PageChatResponse { Reply = reply, ReplyBlocks = MarkdownRenderer.RenderDocument(reply), Sources = sources });
         });
 
         app.MapPost("/api/pages/{id}/enrich", () =>
             ApiResults.Gone("Gone. Use POST /api/pages/[id]/ai with action=append instead."));
 
-        app.MapPost("/api/chat", async (ChatRequest body, LlmClient client, CancellationToken ct) =>
+        // Chat libera: contesto esplicito + conoscenza recuperata dalla memoria vettoriale.
+        app.MapPost("/api/chat", async (ChatRequest body, LlmClient client, RagService rag, CancellationToken ct) =>
         {
             if (string.IsNullOrWhiteSpace(body.Question)) return ApiResults.BadRequest("Question is required");
 
-            var systemPrompt = Prompts.BuildChatSystemPrompt(body.Language, body.DetailLevel, body.Context);
+            var (sources, ragContext) = await rag.RetrieveContextAsync(body.Question, 5, ct);
+            var context = string.Join("\n\n", new[] { body.Context ?? string.Empty, ragContext }.Where(s => s.Length > 0));
+            var systemPrompt = Prompts.BuildChatSystemPrompt(body.Language, body.DetailLevel, context);
+
             var messages = new List<LlmClient.Message> { new("system", systemPrompt) };
             messages.AddRange(body.History.Select(m => new LlmClient.Message(m.Role, m.Content)));
             messages.Add(new LlmClient.Message("user", body.Question));
 
             var answer = await client.CompleteAsync(messages, new LlmClient.CompletionOptions { Temperature = 0.7, MaxTokens = 2048 }, ct);
-            return Results.Ok(new ChatResponse { Question = body.Question, Answer = answer, AnswerBlocks = MarkdownRenderer.RenderDocument(answer) });
+            await rag.IndexChatAnswerSafeAsync(null, body.Question, answer);
+            return Results.Ok(new ChatResponse { Question = body.Question, Answer = answer, AnswerBlocks = MarkdownRenderer.RenderDocument(answer), Sources = sources });
         });
 
-        app.MapPost("/api/search", async (SearchRequest body, LlmClient client, CancellationToken ct) =>
+        // Ricerca: la risposta viene indicizzata nella memoria vettoriale come conoscenza acquisita.
+        app.MapPost("/api/search", async (SearchRequest body, LlmClient client, RagService rag, CancellationToken ct) =>
         {
             if (string.IsNullOrWhiteSpace(body.Query)) return ApiResults.BadRequest("Query is required");
 
@@ -120,7 +160,9 @@ public static class AiEndpoints
                 new LlmClient.Message("user", body.Query),
             }, new LlmClient.CompletionOptions { Temperature = 0.7, MaxTokens = 2048 }, ct);
 
-            return Results.Ok(ResponseParser.Parse(raw));
+            var parsed = ResponseParser.Parse(raw);
+            await rag.IndexChatAnswerSafeAsync(null, body.Query, parsed.Text);
+            return Results.Ok(parsed);
         });
 
         app.MapPost("/api/expand", async (ExpandRequest body, LlmClient client, CancellationToken ct) =>
@@ -141,9 +183,8 @@ public static class AiEndpoints
             if (string.IsNullOrWhiteSpace(body.Topic)) return ApiResults.BadRequest("Topic is required");
 
             var prompt = Prompts.BuildSuggestionsPrompt(body.Topic, body.Context, body.Language);
-            // Decisione: il modello sceglie le domande di approfondimento (JEV).
             var raw = await client.CompleteAsync(new[] { new LlmClient.Message("user", prompt) },
-                new LlmClient.CompletionOptions { Temperature = 0.8, MaxTokens = 512, Role = LlmRoles.Decision }, ct);
+                new LlmClient.CompletionOptions { Temperature = 0.8, MaxTokens = 512 }, ct);
 
             var suggestions = raw
                 .Split('\n')
@@ -160,20 +201,18 @@ public static class AiEndpoints
             if (string.IsNullOrWhiteSpace(body.Query)) return ApiResults.BadRequest("Query is required");
 
             var prompt = Prompts.BuildTitlePrompt(body.Query, body.Context);
-            // Decisione: il modello sceglie il titolo piu adatto (JEV).
             var title = (await client.CompleteAsync(new[]
             {
                 new LlmClient.Message("system", "Sei un assistente che genera titoli concisi per argomenti di studio. Rispondi SOLO con il titolo."),
                 new LlmClient.Message("user", prompt),
-            }, new LlmClient.CompletionOptions { Temperature = 0.5, MaxTokens = 60, Role = LlmRoles.Decision }, ct)).Trim();
+            }, new LlmClient.CompletionOptions { Temperature = 0.5, MaxTokens = 60 }, ct)).Trim();
             if (title.Length == 0) title = body.Query;
 
             return Results.Ok(new TitleResponse { Title = title });
         });
 
-        // Descrizione AI di un nodo della mappa concettuale, con cache su DB.
-        // Il contesto (nodo, argomento, collegamenti) viene ricavato dalla mappa salvata.
-        app.MapPost("/api/node-description", async (NodeDescriptionRequest body, LlmClient client, CancellationToken ct) =>
+        // Descrizione AI di un nodo della mappa concettuale, con cache su DB e indicizzazione RAG.
+        app.MapPost("/api/node-description", async (NodeDescriptionRequest body, LlmClient client, RagService rag, CancellationToken ct) =>
         {
             if (body.ConceptMapId <= 0 || string.IsNullOrWhiteSpace(body.NodeId))
                 return ApiResults.BadRequest("conceptMapId and nodeId are required for caching");
@@ -232,22 +271,22 @@ public static class AiEndpoints
                 Genera una descrizione dettagliata del concetto "{node.Label}" nel contesto di "{map.Payload.Topic}".
                 """;
 
-            // Decisione: il modello sceglie cosa e importante del concetto (JEV).
             var description = (await client.CompleteAsync(new[]
             {
                 new LlmClient.Message("system", systemPrompt),
                 new LlmClient.Message("user", userPrompt),
-            }, new LlmClient.CompletionOptions { Temperature = 0.5, MaxTokens = 512, Role = LlmRoles.Decision }, ct)).Trim();
+            }, new LlmClient.CompletionOptions { Temperature = 0.5, MaxTokens = 512 }, ct)).Trim();
 
             if (description.Length > 0)
             {
                 await NodeDescriptionsRepository.SaveAsync(body.ConceptMapId, body.NodeId, node.Label, node.Group, description, ct);
+                await rag.IndexNodeDescriptionSafeAsync(body.ConceptMapId, body.NodeId, node.Label, description);
             }
             return Results.Ok(new NodeDescriptionResponse { Description = description, DescriptionBlocks = MarkdownRenderer.RenderDocument(description), Cached = false });
         });
 
-        // Chat dedicata a un nodo: il contesto viene ricavato dalla mappa salvata e dalla descrizione in cache.
-        app.MapPost("/api/node-chat", async (NodeChatRequest body, LlmClient client, CancellationToken ct) =>
+        // Chat dedicata a un nodo: contesto dalla mappa salvata + conoscenza recuperata dalla memoria vettoriale.
+        app.MapPost("/api/node-chat", async (NodeChatRequest body, LlmClient client, RagService rag, CancellationToken ct) =>
         {
             if (body.ConceptMapId <= 0 || string.IsNullOrWhiteSpace(body.NodeId))
                 return ApiResults.BadRequest("conceptMapId and nodeId are required");
@@ -266,11 +305,13 @@ public static class AiEndpoints
                 .Select(n => $"\"{n!.Label}\" ({map.Payload.Edges.First(e => e.Target == node.Id && e.Source == n.Id).Relation})")
                 .ToList();
 
+            var (sources, ragContext) = await rag.RetrieveContextAsync($"{node.Label}: {body.Message}", 5, ct);
             var context = string.Join('\n', new[]
             {
                 $"Stai rispondendo a una domanda di approfondimento sul concetto \"{node.Label}\" (categoria: {node.Group}) nell'ambito dell'argomento \"{map.Payload.Topic}\".",
                 description is not null ? $"Descrizione del concetto: {description}" : string.Empty,
                 parents.Count > 0 ? $"Collegato a: {string.Join(", ", parents)}." : string.Empty,
+                ragContext,
                 "Rispondi in modo conciso e pertinente al concetto specifico, non alla piattaforma in generale.",
             }.Where(s => s.Length > 0));
 
@@ -280,7 +321,8 @@ public static class AiEndpoints
             messages.Add(new LlmClient.Message("user", body.Message));
 
             var reply = await client.CompleteAsync(messages, new LlmClient.CompletionOptions { Temperature = 0.7, MaxTokens = 2048 }, ct);
-            return Results.Ok(new NodeChatResponse { Reply = reply, ReplyBlocks = MarkdownRenderer.RenderDocument(reply) });
+            await rag.IndexChatAnswerSafeAsync(null, $"{node.Label}: {body.Message}", reply);
+            return Results.Ok(new NodeChatResponse { Reply = reply, ReplyBlocks = MarkdownRenderer.RenderDocument(reply), Sources = sources });
         });
     }
 

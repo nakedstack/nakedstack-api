@@ -15,9 +15,22 @@ public static class EnvFile
             if (File.Exists(candidate))
             {
                 LoadFile(candidate);
-                return;
+                break;
             }
             directory = directory.Parent;
+        }
+
+        // Fallback: il .env della cartella docker/ alla radice del workspace (chiave LLM e modelli).
+        var root = new DirectoryInfo(startDirectory);
+        while (root is not null)
+        {
+            var dockerEnv = Path.Combine(root.FullName, "docker", ".env");
+            if (File.Exists(dockerEnv))
+            {
+                LoadFile(dockerEnv);
+                break;
+            }
+            root = root.Parent;
         }
     }
 
