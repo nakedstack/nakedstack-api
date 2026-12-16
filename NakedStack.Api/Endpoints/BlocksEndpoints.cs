@@ -19,9 +19,18 @@ public static class BlocksEndpoints
             if (!BlockTypes.All.Contains(body.Type))
                 return ApiResults.BadRequest($"Unknown block type: {body.Type}");
 
+            if (!string.IsNullOrWhiteSpace(body.AfterId))
+            {
+                var draft = new NakedStack.Contracts.Ai.BlockDraft { Type = body.Type, Content = body.Content ?? new BlockContent(), Text = body.Text ?? string.Empty };
+                var (created, all) = await BlocksRepository.InsertDraftsAsync(body.PageId, new List<NakedStack.Contracts.Ai.BlockDraft> { draft }, body.AfterId, ct);
+                var inserted = created.FirstOrDefault();
+                if (inserted is null) return ApiResults.Error("Block insert failed");
+                return Results.Json(new CreateBlockResponse { Block = inserted, Blocks = all }, statusCode: 201);
+            }
+
             var block = await BlocksRepository.CreateBlockAsync(body, ct);
-            var all = await BlocksRepository.GetBlocksAsync(body.PageId, ct);
-            return Results.Json(new CreateBlockResponse { Block = block, Blocks = all }, statusCode: 201);
+            var blocks = await BlocksRepository.GetBlocksAsync(body.PageId, ct);
+            return Results.Json(new CreateBlockResponse { Block = block, Blocks = blocks }, statusCode: 201);
         });
 
         // Inserisce piu blocchi (bozze AI) dopo after_id o in fondo, in un'unica transazione.
@@ -32,7 +41,7 @@ public static class BlocksEndpoints
             if (body.Blocks is null || body.Blocks.Count == 0)
                 return ApiResults.BadRequest("blocks are required");
 
-            var all = await BlocksRepository.InsertDraftsAsync(pageId, body.Blocks, body.AfterId, ct);
+            var (_, all) = await BlocksRepository.InsertDraftsAsync(pageId, body.Blocks, body.AfterId, ct);
             return Results.Ok(new BlocksResponse { Blocks = all });
         });
 

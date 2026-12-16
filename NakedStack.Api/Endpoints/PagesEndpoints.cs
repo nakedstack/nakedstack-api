@@ -45,12 +45,22 @@ public static class PagesEndpoints
         });
 
         // Soft-delete: restituisce l'albero aggiornato e la pagina su cui navigare.
+        // Se non resta nessuna pagina, ne crea una nuova con il primo blocco.
         pages.MapDelete("/{id}", async (string id, CancellationToken ct) =>
         {
             var tree = await PagesRepository.GetPageTreeAsync(ct);
             var nextPageId = PagesRepository.FindNextPageId(tree, id);
             await PagesRepository.DeletePageAsync(id, ct);
             var updatedTree = await PagesRepository.GetPageTreeAsync(ct);
+
+            if (string.IsNullOrEmpty(nextPageId))
+            {
+                var fresh = await PagesRepository.CreatePageAsync(new CreatePageRequest { Title = "Untitled" }, ct);
+                await BlocksRepository.CreateBlockAsync(new CreateBlockRequest { PageId = fresh.Id, Type = BlockTypes.Paragraph, Position = 0 }, ct);
+                nextPageId = fresh.Id;
+                updatedTree = await PagesRepository.GetPageTreeAsync(ct);
+            }
+
             return Results.Ok(new DeletePageResponse { NextPageId = nextPageId, Tree = updatedTree });
         });
 

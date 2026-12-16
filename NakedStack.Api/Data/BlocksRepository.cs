@@ -152,10 +152,11 @@ public static class BlocksRepository
         return result is Guid pageId ? pageId.ToString() : null;
     }
 
-    /// <summary>Inserisce bozze (es. output AI) dopo afterId o in fondo, in transazione.</summary>
-    public static async Task<List<Block>> InsertDraftsAsync(string pageId, List<BlockDraft> drafts, string? afterId, CancellationToken ct = default)
+    /// <summary>Inserisce bozze (es. output AI) dopo afterId o in fondo, in transazione. Restituisce i blocchi creati e lo stato completo.</summary>
+    public static async Task<(List<Block> Created, List<Block> All)> InsertDraftsAsync(string pageId, List<BlockDraft> drafts, string? afterId, CancellationToken ct = default)
     {
         var pageGuid = Guid.Parse(pageId);
+        var createdIds = new List<Guid>();
         await using var connection = await Db.DataSource.OpenConnectionAsync(ct);
         await using var transaction = await connection.BeginTransactionAsync(ct);
         try
@@ -180,12 +181,13 @@ public static class BlocksRepository
                 await using var insert = new Npgsql.NpgsqlCommand("""
                     INSERT INTO blocks (page_id, type, content, position)
                     VALUES ($1, $2, $3::jsonb, $4)
+                    RETURNING id
                     """, connection, transaction);
                 insert.Parameters.AddWithValue(pageGuid);
                 insert.Parameters.AddWithValue(draft.Type);
                 insert.Parameters.AddWithValue(JsonSerializer.Serialize(NormalizeDraft(draft), NakedStackJson.Options));
                 insert.Parameters.AddWithValue(position++);
-                await insert.ExecuteNonQueryAsync(ct);
+                createdIds.Add((Guid)(await insert.ExecuteScalarAsync(ct))!);
             }
 
             await transaction.CommitAsync(ct);
@@ -195,7 +197,8 @@ public static class BlocksRepository
             await transaction.RollbackAsync(ct);
             throw;
         }
-        return await GetBlocksAsync(pageId, ct);
+        var all = await GetBlocksAsync(pageId, ct);
+        return (all.Where(b => createdIds.Contains(Guid.Parse(b.Id))).ToList(), all);
     }
 
     /// <summary>Se la bozza ha solo testo semplice, lo converte in rich_text.</summary>
