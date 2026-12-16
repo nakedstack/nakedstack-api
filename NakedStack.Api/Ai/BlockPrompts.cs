@@ -210,6 +210,15 @@ public static class BlockPrompts
             if (parsed is null) throw new JsonException("empty");
             parsed.BlockOps ??= new List<AiBlockOp>();
             parsed.Reply ??= raw;
+            foreach (var op in parsed.BlockOps)
+            {
+                op.Blocks ??= new List<BlockDraft>();
+                foreach (var draft in op.Blocks)
+                {
+                    draft.Content ??= new BlockContent();
+                    draft.Text = string.Concat(draft.Content.RichText?.Select(s => s.Text) ?? Enumerable.Empty<string>());
+                }
+            }
             parsed.HasBlockChanges = parsed.BlockOps.Count > 0 && parsed.BlockOps.Any(op => op.Blocks.Count > 0);
             return parsed;
         }

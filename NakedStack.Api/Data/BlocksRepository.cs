@@ -7,17 +7,22 @@ namespace NakedStack.Api.Data;
 /// <summary>Query sui blocchi delle pagine.</summary>
 public static class BlocksRepository
 {
-    private static Block ReadBlock(Npgsql.NpgsqlDataReader reader) => new()
+    private static Block ReadBlock(Npgsql.NpgsqlDataReader reader)
     {
-        Id = reader.Uuid("id").ToString(),
-        PageId = reader.Uuid("page_id").ToString(),
-        ParentBlockId = reader.NullableUuid("parent_block_id")?.ToString(),
-        Type = reader.Str("type"),
-        Content = JsonSerializer.Deserialize<BlockContent>(reader.Str("content"), NakedStackJson.Options) ?? new BlockContent(),
-        Position = reader.Int("position"),
-        CreatedAt = reader.TimestampMs("created_at"),
-        UpdatedAt = reader.TimestampMs("updated_at"),
-    };
+        var content = JsonSerializer.Deserialize<BlockContent>(reader.Str("content"), NakedStackJson.Options) ?? new BlockContent();
+        return new Block
+        {
+            Id = reader.Uuid("id").ToString(),
+            PageId = reader.Uuid("page_id").ToString(),
+            ParentBlockId = reader.NullableUuid("parent_block_id")?.ToString(),
+            Type = reader.Str("type"),
+            Content = content,
+            Text = string.Concat(content.RichText?.Select(s => s.Text) ?? Enumerable.Empty<string>()),
+            Position = reader.Int("position"),
+            CreatedAt = reader.TimestampMs("created_at"),
+            UpdatedAt = reader.TimestampMs("updated_at"),
+        };
+    }
 
     public static async Task<List<Block>> GetBlocksAsync(string pageId, CancellationToken ct = default)
     {
@@ -45,7 +50,12 @@ public static class BlocksRepository
         cmd.Parameters.AddWithValue(pageId);
         cmd.Parameters.AddWithValue((object?)parentId ?? DBNull.Value);
         cmd.Parameters.AddWithValue(data.Type);
-        cmd.Parameters.AddWithValue(JsonSerializer.Serialize(data.Content ?? new BlockContent(), NakedStackJson.Options));
+        var content = data.Content ?? new BlockContent();
+        if (data.Text is not null)
+        {
+            content.RichText = new List<RichTextSpan> { new() { Text = data.Text, Annotations = new RichTextAnnotations() } };
+        }
+        cmd.Parameters.AddWithValue(JsonSerializer.Serialize(content, NakedStackJson.Options));
         cmd.Parameters.AddWithValue(position);
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         await reader.ReadAsync(ct);
@@ -60,10 +70,24 @@ public static class BlocksRepository
         var values = new List<object>();
         var index = 1;
 
-        if (data.Content is not null)
+        BlockContent? content = data.Content;
+        if (data.Text is not null || data.Expanded is not null)
+        {
+            content = await GetContentAsync(guid, ct) ?? new BlockContent();
+            if (data.Text is not null)
+            {
+                content.RichText = new List<RichTextSpan> { new() { Text = data.Text, Annotations = new RichTextAnnotations() } };
+            }
+            if (data.Expanded is not null)
+            {
+                content.Expanded = data.Expanded;
+            }
+        }
+
+        if (content is not null)
         {
             fields.Add($"content = ${index++}::jsonb");
-            values.Add(JsonSerializer.Serialize(data.Content, NakedStackJson.Options));
+            values.Add(JsonSerializer.Serialize(content, NakedStackJson.Options));
         }
         if (data.Type is not null)
         {
@@ -116,6 +140,14 @@ public static class BlocksRepository
             await transaction.RollbackAsync(ct);
             throw;
         }
+    }
+
+    private static async Task<BlockContent?> GetContentAsync(Guid blockId, CancellationToken ct)
+    {
+        await using var cmd = Db.DataSource.CreateCommand("SELECT content FROM blocks WHERE id = $1");
+        cmd.Parameters.AddWithValue(blockId);
+        var raw = await cmd.ExecuteScalarAsync(ct) as string;
+        return raw is null ? null : JsonSerializer.Deserialize<BlockContent>(raw, NakedStackJson.Options);
     }
 
     private static async Task<int> NextPositionAsync(Guid pageId, Guid? parentId, CancellationToken ct)
