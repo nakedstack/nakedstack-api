@@ -183,7 +183,7 @@ public static class BlocksRepository
                     """, connection, transaction);
                 insert.Parameters.AddWithValue(pageGuid);
                 insert.Parameters.AddWithValue(draft.Type);
-                insert.Parameters.AddWithValue(JsonSerializer.Serialize(draft.Content ?? new BlockContent(), NakedStackJson.Options));
+                insert.Parameters.AddWithValue(JsonSerializer.Serialize(NormalizeDraft(draft), NakedStackJson.Options));
                 insert.Parameters.AddWithValue(position++);
                 await insert.ExecuteNonQueryAsync(ct);
             }
@@ -196,6 +196,17 @@ public static class BlocksRepository
             throw;
         }
         return await GetBlocksAsync(pageId, ct);
+    }
+
+    /// <summary>Se la bozza ha solo testo semplice, lo converte in rich_text.</summary>
+    private static BlockContent NormalizeDraft(BlockDraft draft)
+    {
+        var content = draft.Content ?? new BlockContent();
+        if (content.RichText is null && !string.IsNullOrEmpty(draft.Text))
+        {
+            content.RichText = new List<RichTextSpan> { new() { Text = draft.Text, Annotations = new RichTextAnnotations() } };
+        }
+        return content;
     }
 
     /// <summary>Sostituisce tutti i blocchi della pagina con le bozze fornite, in transazione.</summary>
@@ -221,7 +232,7 @@ public static class BlocksRepository
                     """, connection, transaction);
                 insert.Parameters.AddWithValue(pageGuid);
                 insert.Parameters.AddWithValue(draft.Type);
-                insert.Parameters.AddWithValue(JsonSerializer.Serialize(draft.Content ?? new BlockContent(), NakedStackJson.Options));
+                insert.Parameters.AddWithValue(JsonSerializer.Serialize(NormalizeDraft(draft), NakedStackJson.Options));
                 insert.Parameters.AddWithValue(position++);
                 await insert.ExecuteNonQueryAsync(ct);
             }
