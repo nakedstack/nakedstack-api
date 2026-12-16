@@ -1,21 +1,23 @@
 using System.Text.Json;
 using NakedStack.Api.Ai;
+using NakedStack.Api.ConceptMap;
 using NakedStack.Api.Data;
 using NakedStack.Contracts;
 using NakedStack.Contracts.ConceptMap;
 
 namespace NakedStack.Api.Endpoints;
 
-/// <summary>Endpoint REST per le mappe concettuali versionate.</summary>
+/// <summary>Endpoint REST per le mappe concettuali versionate. Restituiscono sempre viste pronte al rendering.</summary>
 public static class ConceptMapEndpoints
 {
     public static void MapConceptMapEndpoints(this WebApplication app)
     {
         var maps = app.MapGroup("/api/concept-map");
 
-        maps.MapGet("/", async (string? topicId, string? language, string? conceptMapId, CancellationToken ct) =>
+        maps.MapGet("/", async (string? topicId, string? language, string? conceptMapId, string? layout, CancellationToken ct) =>
         {
             var lang = string.IsNullOrWhiteSpace(language) ? "it" : language;
+            var layoutId = string.IsNullOrWhiteSpace(layout) ? "radial" : layout;
 
             if (!string.IsNullOrWhiteSpace(conceptMapId))
             {
@@ -25,7 +27,7 @@ public static class ConceptMapEndpoints
                 var versions = !string.IsNullOrWhiteSpace(topicId)
                     ? await ConceptMapsRepository.GetVersionsAsync(topicId, lang, ct)
                     : new List<ConceptMapVersion>();
-                return Results.Ok(ToResponse(cm.Payload, cm.Id, cm.Version, versions, cached: false));
+                return Results.Ok(ConceptMapViewBuilder.Build(cm.Payload, cm.Id, cm.Version, versions, cached: false, layoutId));
             }
 
             if (string.IsNullOrWhiteSpace(topicId)) return ApiResults.BadRequest("topicId is required");
@@ -39,6 +41,7 @@ public static class ConceptMapEndpoints
         {
             if (string.IsNullOrWhiteSpace(body.Topic)) return ApiResults.BadRequest("Topic is required");
             var lang = string.IsNullOrWhiteSpace(body.Language) ? "it" : body.Language;
+            var layoutId = string.IsNullOrWhiteSpace(body.Layout) ? "radial" : body.Layout;
 
             if (!string.IsNullOrWhiteSpace(body.TopicId) && !body.Regenerate)
             {
@@ -46,7 +49,7 @@ public static class ConceptMapEndpoints
                 if (cached is not null)
                 {
                     var versions = await ConceptMapsRepository.GetVersionsAsync(body.TopicId, lang, ct);
-                    return Results.Ok(ToResponse(cached.Payload, cached.Id, versions.FirstOrDefault()?.Version ?? cached.Version, versions, cached: true));
+                    return Results.Ok(ConceptMapViewBuilder.Build(cached.Payload, cached.Id, versions.FirstOrDefault()?.Version ?? cached.Version, versions, cached: true, layoutId));
                 }
             }
 
@@ -83,10 +86,11 @@ public static class ConceptMapEndpoints
                 ? await ConceptMapsRepository.GetVersionsAsync(body.TopicId, lang, ct)
                 : new List<ConceptMapVersion>();
 
-            return Results.Ok(ToResponse(payload, conceptMapId, version, allVersions, cached: false));
+            return Results.Ok(ConceptMapViewBuilder.Build(payload, conceptMapId, version, allVersions, cached: false, layoutId));
         });
 
-        maps.MapPut("/", async (UpdateConceptMapPositionsRequest body, CancellationToken ct) =>
+        // Salva le posizioni finali dopo il drag e restituisce la vista aggiornata.
+        maps.MapPut("/positions", async (SavePositionsRequest body, CancellationToken ct) =>
         {
             if (body.ConceptMapId <= 0) return ApiResults.BadRequest("conceptMapId is required");
             if (body.Positions is null) return ApiResults.BadRequest("positions object is required");
@@ -96,20 +100,7 @@ public static class ConceptMapEndpoints
 
             existing.Payload.Positions = body.Positions;
             await ConceptMapsRepository.UpdatePayloadAsync(body.ConceptMapId, existing.Payload, ct);
-            return Results.Ok(new SuccessResponse());
+            return Results.Ok(ConceptMapViewBuilder.Build(existing.Payload, existing.Id, existing.Version, new List<ConceptMapVersion>(), cached: false));
         });
     }
-
-    private static ConceptMapResponse ToResponse(
-        ConceptMapPayload payload, long? conceptMapId, int version, List<ConceptMapVersion> versions, bool cached) => new()
-    {
-        Topic = payload.Topic,
-        Nodes = payload.Nodes,
-        Edges = payload.Edges,
-        Positions = payload.Positions,
-        ConceptMapId = conceptMapId,
-        Version = version,
-        Versions = versions,
-        Cached = cached,
-    };
 }
