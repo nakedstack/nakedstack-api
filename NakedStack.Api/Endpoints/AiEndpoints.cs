@@ -3,6 +3,7 @@ using NakedStack.Api.Data;
 using NakedStack.Contracts.Ai;
 using NakedStack.Contracts.Chat;
 using NakedStack.Contracts.Legacy;
+using NakedStack.Contracts.Pages;
 
 namespace NakedStack.Api.Endpoints;
 
@@ -30,6 +31,47 @@ public static class AiEndpoints
             }, ct);
 
             return Results.Ok(BlockPrompts.ParseResponse(raw));
+        });
+
+        // Applica le operazioni proposte dall'AI e restituisce lo stato aggiornato della pagina.
+        app.MapPost("/api/pages/{id}/ai/apply", async (string id, ApplyAiOpsRequest body, CancellationToken ct) =>
+        {
+            if (string.IsNullOrWhiteSpace(id) || !Guid.TryParse(id, out _))
+                return ApiResults.BadRequest("page id is required");
+            if (body.BlockOps is null || body.BlockOps.Count == 0)
+                return ApiResults.BadRequest("block_ops are required");
+
+            var all = await BlocksRepository.ApplyOpsAsync(id, body.BlockOps, ct);
+            return Results.Ok(new BlocksResponse { Blocks = all });
+        });
+
+        // Rielaborazione inline del testo selezionato: restituisce il solo testo rielaborato.
+        app.MapPost("/api/pages/{id}/ai/inline", async (string id, InlineAiRequest body, DeepSeekClient client, CancellationToken ct) =>
+        {
+            if (string.IsNullOrWhiteSpace(body.BlockId) || string.IsNullOrWhiteSpace(body.SelectedText))
+                return ApiResults.BadRequest("block_id and selected_text are required");
+
+            var page = await PagesRepository.GetPageAsync(id, ct);
+            var systemPrompt = BlockPrompts.BuildRewriteSelectionPrompt("it", "base", page?.Title ?? string.Empty);
+            var instruction = body.Action switch
+            {
+                "improve" => "Migliora questo testo: mantieni il significato ma rendi la scrittura più chiara e precisa.",
+                "summarize" => "Riassumi questo testo in modo conciso.",
+                "continue" => "Continua questo testo in modo coerente con stile e contenuto esistenti.",
+                "ask" => body.CustomPrompt ?? string.Empty,
+                _ => body.CustomPrompt ?? string.Empty,
+            };
+            var message = $"{instruction}\n\nTesto: \"{body.SelectedText}\"";
+
+            var raw = await client.CompleteAsync(new[]
+            {
+                new DeepSeekClient.Message("system", systemPrompt),
+                new DeepSeekClient.Message("user", message),
+            }, new DeepSeekClient.CompletionOptions { Temperature = 0.4, MaxTokens = 2048 }, ct);
+
+            var parsed = BlockPrompts.ParseResponse(raw);
+            var text = parsed.InlineResult ?? parsed.Reply;
+            return Results.Ok(new InlineAiResponse { Text = text });
         });
 
         app.MapPost("/api/pages/{id}/chat", async (string id, PageChatRequest body, DeepSeekClient client, CancellationToken ct) =>

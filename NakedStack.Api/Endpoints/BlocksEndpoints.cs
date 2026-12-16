@@ -3,7 +3,7 @@ using NakedStack.Contracts.Pages;
 
 namespace NakedStack.Api.Endpoints;
 
-/// <summary>Endpoint REST per i blocchi delle pagine.</summary>
+/// <summary>Endpoint REST per i blocchi delle pagine. Ogni mutazione restituisce lo stato aggiornato della pagina.</summary>
 public static class BlocksEndpoints
 {
     public static void MapBlocksEndpoints(this WebApplication app)
@@ -20,16 +20,42 @@ public static class BlocksEndpoints
                 return ApiResults.BadRequest($"Unknown block type: {body.Type}");
 
             var block = await BlocksRepository.CreateBlockAsync(body, ct);
-            return Results.Json(block, statusCode: 201);
+            var all = await BlocksRepository.GetBlocksAsync(body.PageId, ct);
+            return Results.Json(new CreateBlockResponse { Block = block, Blocks = all }, statusCode: 201);
         });
 
+        // Inserisce piu blocchi (bozze AI) dopo after_id o in fondo, in un'unica transazione.
+        blocks.MapPost("/bulk", async (BulkBlocksRequest body, string? pageId, CancellationToken ct) =>
+        {
+            if (string.IsNullOrWhiteSpace(pageId) || !Guid.TryParse(pageId, out _))
+                return ApiResults.BadRequest("page_id is required");
+            if (body.Blocks is null || body.Blocks.Count == 0)
+                return ApiResults.BadRequest("blocks are required");
+
+            var all = await BlocksRepository.InsertDraftsAsync(pageId, body.Blocks, body.AfterId, ct);
+            return Results.Ok(new BlocksResponse { Blocks = all });
+        });
+
+        // Sostituisce tutti i blocchi della pagina con le bozze fornite.
+        blocks.MapPut("/replace", async (ReplaceBlocksRequest body, string? pageId, CancellationToken ct) =>
+        {
+            if (string.IsNullOrWhiteSpace(pageId) || !Guid.TryParse(pageId, out _))
+                return ApiResults.BadRequest("page_id is required");
+            if (body.Blocks is null)
+                return ApiResults.BadRequest("blocks are required");
+
+            var all = await BlocksRepository.ReplaceAllAsync(pageId, body.Blocks, ct);
+            return Results.Ok(new BlocksResponse { Blocks = all });
+        });
+
+        // Sposta active_id nella posizione di over_id e restituisce lo stato aggiornato.
         blocks.MapPut("/reorder", async (ReorderBlocksRequest body, CancellationToken ct) =>
         {
-            if (string.IsNullOrWhiteSpace(body.PageId) || body.OrderedIds is null)
-                return ApiResults.BadRequest("page_id and ordered_ids are required");
+            if (string.IsNullOrWhiteSpace(body.PageId) || string.IsNullOrWhiteSpace(body.ActiveId) || string.IsNullOrWhiteSpace(body.OverId))
+                return ApiResults.BadRequest("page_id, active_id and over_id are required");
 
-            await BlocksRepository.ReorderBlocksAsync(body.PageId, body.OrderedIds, ct);
-            return Results.NoContent();
+            var all = await BlocksRepository.MoveAsync(body.PageId, body.ActiveId, body.OverId, ct);
+            return Results.Ok(new BlocksResponse { Blocks = all });
         });
 
         blocks.MapPut("/{id}", async (string id, UpdateBlockRequest body, CancellationToken ct) =>
@@ -38,13 +64,17 @@ public static class BlocksEndpoints
                 return ApiResults.BadRequest($"Unknown block type: {body.Type}");
 
             var block = await BlocksRepository.UpdateBlockAsync(id, body, ct);
-            return block is null ? ApiResults.NotFound("Block not found") : Results.Ok(block);
+            if (block is null) return ApiResults.NotFound("Block not found");
+            var all = await BlocksRepository.GetBlocksAsync(block.PageId, ct);
+            return Results.Ok(new UpdateBlockResponse { Block = block, Blocks = all });
         });
 
         blocks.MapDelete("/{id}", async (string id, CancellationToken ct) =>
         {
+            var pageId = await BlocksRepository.GetPageIdAsync(id, ct);
             await BlocksRepository.DeleteBlockAsync(id, ct);
-            return Results.NoContent();
+            var all = pageId is null ? new List<Block>() : await BlocksRepository.GetBlocksAsync(pageId, ct);
+            return Results.Ok(new DeleteBlockResponse { Blocks = all });
         });
     }
 }

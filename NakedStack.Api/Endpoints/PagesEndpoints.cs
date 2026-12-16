@@ -13,10 +13,17 @@ public static class PagesEndpoints
         pages.MapGet("/", async (CancellationToken ct) =>
             Results.Ok(await PagesRepository.GetPageTreeAsync(ct)));
 
+        // Crea la pagina insieme al primo blocco paragrafo: il client riceve lo stato completo.
         pages.MapPost("/", async (CreatePageRequest body, CancellationToken ct) =>
         {
             var page = await PagesRepository.CreatePageAsync(body, ct);
-            return Results.Json(page, statusCode: 201);
+            var block = await BlocksRepository.CreateBlockAsync(new CreateBlockRequest
+            {
+                PageId = page.Id,
+                Type = BlockTypes.Paragraph,
+                Position = 0,
+            }, ct);
+            return Results.Json(new CreatePageResponse { Page = page, Block = block }, statusCode: 201);
         });
 
         pages.MapGet("/trash", async (CancellationToken ct) =>
@@ -33,13 +40,18 @@ public static class PagesEndpoints
         pages.MapPut("/{id}", async (string id, UpdatePageRequest body, CancellationToken ct) =>
         {
             var page = await PagesRepository.UpdatePageAsync(id, body, ct);
-            return page is null ? ApiResults.NotFound("Not found") : Results.Ok(page);
+            if (page is null) return ApiResults.NotFound("Not found");
+            return Results.Ok(new UpdatePageResponse { Page = page, Tree = await PagesRepository.GetPageTreeAsync(ct) });
         });
 
+        // Soft-delete: restituisce l'albero aggiornato e la pagina su cui navigare.
         pages.MapDelete("/{id}", async (string id, CancellationToken ct) =>
         {
+            var tree = await PagesRepository.GetPageTreeAsync(ct);
+            var nextPageId = PagesRepository.FindNextPageId(tree, id);
             await PagesRepository.DeletePageAsync(id, ct);
-            return Results.NoContent();
+            var updatedTree = await PagesRepository.GetPageTreeAsync(ct);
+            return Results.Ok(new DeletePageResponse { NextPageId = nextPageId, Tree = updatedTree });
         });
 
         pages.MapGet("/{id}/ancestors", async (string id, CancellationToken ct) =>
@@ -48,19 +60,21 @@ public static class PagesEndpoints
         pages.MapPost("/{id}/favorite", async (string id, CancellationToken ct) =>
         {
             var page = await PagesRepository.ToggleFavoriteAsync(id, ct);
-            return page is null ? ApiResults.NotFound("Not found") : Results.Ok(page);
+            if (page is null) return ApiResults.NotFound("Not found");
+            return Results.Ok(new ToggleFavoriteResponse { Page = page, Tree = await PagesRepository.GetPageTreeAsync(ct) });
         });
 
         pages.MapPost("/{id}/restore", async (string id, CancellationToken ct) =>
         {
             var page = await PagesRepository.RestorePageAsync(id, ct);
-            return page is null ? ApiResults.NotFound("Not found") : Results.Ok(page);
+            if (page is null) return ApiResults.NotFound("Not found");
+            return Results.Ok(new RestorePageResponse { Page = page, Tree = await PagesRepository.GetPageTreeAsync(ct) });
         });
 
         pages.MapDelete("/{id}/permanent", async (string id, CancellationToken ct) =>
         {
             await PagesRepository.PermanentDeletePageAsync(id, ct);
-            return Results.NoContent();
+            return Results.Ok(new PermanentDeleteResponse { Tree = await PagesRepository.GetPageTreeAsync(ct) });
         });
     }
 }

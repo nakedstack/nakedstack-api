@@ -1,5 +1,6 @@
 using System.Text.Json;
 using NakedStack.Contracts;
+using NakedStack.Contracts.Ai;
 using NakedStack.Contracts.Pages;
 
 namespace NakedStack.Api.Data;
@@ -140,6 +141,132 @@ public static class BlocksRepository
             await transaction.RollbackAsync(ct);
             throw;
         }
+    }
+
+    public static async Task<string?> GetPageIdAsync(string blockId, CancellationToken ct = default)
+    {
+        if (!Guid.TryParse(blockId, out var guid)) return null;
+        await using var cmd = Db.DataSource.CreateCommand("SELECT page_id FROM blocks WHERE id = $1");
+        cmd.Parameters.AddWithValue(guid);
+        var result = await cmd.ExecuteScalarAsync(ct);
+        return result is Guid pageId ? pageId.ToString() : null;
+    }
+
+    /// <summary>Inserisce bozze (es. output AI) dopo afterId o in fondo, in transazione.</summary>
+    public static async Task<List<Block>> InsertDraftsAsync(string pageId, List<BlockDraft> drafts, string? afterId, CancellationToken ct = default)
+    {
+        var pageGuid = Guid.Parse(pageId);
+        await using var connection = await Db.DataSource.OpenConnectionAsync(ct);
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+        try
+        {
+            var existing = await GetBlocksAsync(pageId, ct);
+            var after = afterId is null ? null : existing.FirstOrDefault(b => b.Id == afterId);
+            var start = after is not null ? after.Position + 1 : existing.Count;
+
+            // Sposta in basso i blocchi successivi per fare spazio.
+            await using (var shift = new Npgsql.NpgsqlCommand(
+                "UPDATE blocks SET position = position + $1 WHERE page_id = $2 AND position >= $3", connection, transaction))
+            {
+                shift.Parameters.AddWithValue(drafts.Count);
+                shift.Parameters.AddWithValue(pageGuid);
+                shift.Parameters.AddWithValue(start);
+                await shift.ExecuteNonQueryAsync(ct);
+            }
+
+            var position = start;
+            foreach (var draft in drafts)
+            {
+                await using var insert = new Npgsql.NpgsqlCommand("""
+                    INSERT INTO blocks (page_id, type, content, position)
+                    VALUES ($1, $2, $3::jsonb, $4)
+                    """, connection, transaction);
+                insert.Parameters.AddWithValue(pageGuid);
+                insert.Parameters.AddWithValue(draft.Type);
+                insert.Parameters.AddWithValue(JsonSerializer.Serialize(draft.Content ?? new BlockContent(), NakedStackJson.Options));
+                insert.Parameters.AddWithValue(position++);
+                await insert.ExecuteNonQueryAsync(ct);
+            }
+
+            await transaction.CommitAsync(ct);
+        }
+        catch
+        {
+            await transaction.RollbackAsync(ct);
+            throw;
+        }
+        return await GetBlocksAsync(pageId, ct);
+    }
+
+    /// <summary>Sostituisce tutti i blocchi della pagina con le bozze fornite, in transazione.</summary>
+    public static async Task<List<Block>> ReplaceAllAsync(string pageId, List<BlockDraft> drafts, CancellationToken ct = default)
+    {
+        var pageGuid = Guid.Parse(pageId);
+        await using var connection = await Db.DataSource.OpenConnectionAsync(ct);
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+        try
+        {
+            await using (var delete = new Npgsql.NpgsqlCommand("DELETE FROM blocks WHERE page_id = $1", connection, transaction))
+            {
+                delete.Parameters.AddWithValue(pageGuid);
+                await delete.ExecuteNonQueryAsync(ct);
+            }
+
+            var position = 0;
+            foreach (var draft in drafts)
+            {
+                await using var insert = new Npgsql.NpgsqlCommand("""
+                    INSERT INTO blocks (page_id, type, content, position)
+                    VALUES ($1, $2, $3::jsonb, $4)
+                    """, connection, transaction);
+                insert.Parameters.AddWithValue(pageGuid);
+                insert.Parameters.AddWithValue(draft.Type);
+                insert.Parameters.AddWithValue(JsonSerializer.Serialize(draft.Content ?? new BlockContent(), NakedStackJson.Options));
+                insert.Parameters.AddWithValue(position++);
+                await insert.ExecuteNonQueryAsync(ct);
+            }
+
+            await transaction.CommitAsync(ct);
+        }
+        catch
+        {
+            await transaction.RollbackAsync(ct);
+            throw;
+        }
+        return await GetBlocksAsync(pageId, ct);
+    }
+
+    /// <summary>Applica le operazioni AI (append, insert_after, replace_all) e restituisce lo stato aggiornato.</summary>
+    public static async Task<List<Block>> ApplyOpsAsync(string pageId, List<AiBlockOp> ops, CancellationToken ct = default)
+    {
+        foreach (var op in ops)
+        {
+            if (op.Blocks is null || op.Blocks.Count == 0) continue;
+            if (op.Type == AiBlockOpTypes.ReplaceAll)
+            {
+                await ReplaceAllAsync(pageId, op.Blocks, ct);
+            }
+            else
+            {
+                await InsertDraftsAsync(pageId, op.Blocks, op.AfterId, ct);
+            }
+        }
+        return await GetBlocksAsync(pageId, ct);
+    }
+
+    /// <summary>Sposta activeId nella posizione di overId e normalizza le posizioni.</summary>
+    public static async Task<List<Block>> MoveAsync(string pageId, string activeId, string overId, CancellationToken ct = default)
+    {
+        var blocks = await GetBlocksAsync(pageId, ct);
+        var oldIndex = blocks.FindIndex(b => b.Id == activeId);
+        var newIndex = blocks.FindIndex(b => b.Id == overId);
+        if (oldIndex == -1 || newIndex == -1 || oldIndex == newIndex) return blocks;
+
+        var moved = blocks[oldIndex];
+        blocks.RemoveAt(oldIndex);
+        blocks.Insert(newIndex, moved);
+        await ReorderBlocksAsync(pageId, blocks.Select(b => b.Id).ToList(), ct);
+        return await GetBlocksAsync(pageId, ct);
     }
 
     private static async Task<BlockContent?> GetContentAsync(Guid blockId, CancellationToken ct)

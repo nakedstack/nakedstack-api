@@ -183,6 +183,33 @@ public static class PagesRepository
         return await reader.ReadAsync(ct) ? ReadPage(reader) : null;
     }
 
+    /// <summary>
+    /// Sceglie la pagina su cui navigare dopo l'eliminazione di deletedId:
+    /// preferisce la precedente nell'albero piatto, poi la successiva fuori dal sottoalbero eliminato.
+    /// </summary>
+    public static string FindNextPageId(List<PageTreeNode> tree, string deletedId)
+    {
+        var flat = Flatten(tree);
+        var index = flat.FindIndex(p => p.Id == deletedId);
+        if (flat.Count <= 1 || index == -1) return string.Empty;
+
+        var deletedIds = new HashSet<string> { deletedId };
+        foreach (var child in Flatten(flat[index].Children)) deletedIds.Add(child.Id);
+
+        for (var i = index - 1; i >= 0; i--)
+        {
+            if (!deletedIds.Contains(flat[i].Id)) return flat[i].Id;
+        }
+        for (var i = index + 1; i < flat.Count; i++)
+        {
+            if (!deletedIds.Contains(flat[i].Id)) return flat[i].Id;
+        }
+        return string.Empty;
+    }
+
+    private static List<PageTreeNode> Flatten(IEnumerable<PageTreeNode> nodes)
+        => nodes.SelectMany(n => new[] { n }.Concat(Flatten(n.Children))).ToList();
+
     private static Guid? ParseNullableGuid(string? value)
         => Guid.TryParse(value, out var guid) ? guid : null;
 }
