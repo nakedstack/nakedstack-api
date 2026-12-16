@@ -37,7 +37,7 @@ public static class ConceptMapEndpoints
             });
         });
 
-        maps.MapPost("/", async (GenerateConceptMapRequest body, DeepSeekClient client, CancellationToken ct) =>
+        maps.MapPost("/", async (GenerateConceptMapRequest body, LlmClient client, CancellationToken ct) =>
         {
             if (string.IsNullOrWhiteSpace(body.Topic)) return ApiResults.BadRequest("Topic is required");
             var lang = string.IsNullOrWhiteSpace(body.Language) ? "it" : body.Language;
@@ -54,8 +54,9 @@ public static class ConceptMapEndpoints
             }
 
             var prompt = Prompts.BuildConceptMapPrompt(body.Topic, lang);
-            var raw = await client.CompleteAsync(new[] { new DeepSeekClient.Message("user", prompt) },
-                new DeepSeekClient.CompletionOptions { Temperature = 0.6, MaxTokens = 2048, JsonObject = true }, ct);
+            // Decisione: il modello sceglie nodi e relazioni della mappa (JEV).
+            var raw = await client.CompleteAsync(new[] { new LlmClient.Message("user", prompt) },
+                new LlmClient.CompletionOptions { Temperature = 0.6, MaxTokens = 2048, JsonObject = true, Role = LlmRoles.Decision }, ct);
 
             ConceptMapPayload payload;
             try
