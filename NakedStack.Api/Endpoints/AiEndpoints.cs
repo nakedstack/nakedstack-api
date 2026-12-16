@@ -1,5 +1,6 @@
 using NakedStack.Api.Ai;
 using NakedStack.Api.Data;
+using NakedStack.Api.Rendering;
 using NakedStack.Contracts.Ai;
 using NakedStack.Contracts.Chat;
 using NakedStack.Contracts.ConceptMap;
@@ -8,7 +9,7 @@ using NakedStack.Contracts.Pages;
 
 namespace NakedStack.Api.Endpoints;
 
-/// <summary>Endpoint AI: pannello pagina, chat, ricerca, expand, suggerimenti, titolo.</summary>
+/// <summary>Endpoint AI: pannello pagina, chat, ricerca, expand, suggerimenti, titolo, descrizioni e chat dei nodi.</summary>
 public static class AiEndpoints
 {
     public static void MapAiEndpoints(this WebApplication app)
@@ -31,7 +32,9 @@ public static class AiEndpoints
                 MaxTokens = 4096,
             }, ct);
 
-            return Results.Ok(BlockPrompts.ParseResponse(raw));
+            var response = BlockPrompts.ParseResponse(raw);
+            response.Preview = BuildPreview(response.BlockOps);
+            return Results.Ok(response);
         });
 
         // Applica le operazioni proposte dall'AI e restituisce lo stato aggiornato della pagina.
@@ -44,72 +47,6 @@ public static class AiEndpoints
 
             var all = await BlocksRepository.ApplyOpsAsync(id, body.BlockOps, ct);
             return Results.Ok(new BlocksResponse { Blocks = all, IsEmpty = BlocksRepository.IsEmptyPage(all) });
-        });
-
-        // Descrizione AI di un nodo della mappa concettuale, con cache su DB.
-        app.MapPost("/api/node-description", async (NodeDescriptionRequest body, DeepSeekClient client, CancellationToken ct) =>
-        {
-            if (string.IsNullOrWhiteSpace(body.NodeLabel)) return ApiResults.BadRequest("nodeLabel is required");
-            if (body.ConceptMapId <= 0 || string.IsNullOrWhiteSpace(body.NodeId))
-                return ApiResults.BadRequest("conceptMapId and nodeId are required for caching");
-
-            if (!body.Regenerate)
-            {
-                var cached = await NodeDescriptionsRepository.GetAsync(body.ConceptMapId, body.NodeId, ct);
-                if (cached is not null) return Results.Ok(new NodeDescriptionResponse { Description = cached, Cached = true });
-            }
-
-            var langName = Prompts.LanguageName(body.Language);
-            var detailInst = body.DetailLevel switch
-            {
-                "intermedio" => "Spiega con dettaglio tecnico moderato, per persone con conoscenze informatiche di base.",
-                "avanzato" => "Spiega in profondità, includendo dettagli implementativi, casi limite, e considerazioni architetturali.",
-                _ => "Spiega in modo semplice e accessibile, adatto a un pubblico generico. Usa analogie quotidiane.",
-            };
-            var parentContext = body.ParentNodes.Count > 0
-                ? string.Join('\n', body.ParentNodes.Select(p => $"- \"{p.Label}\" (relazione: {p.Relation})"))
-                : "Nessun nodo collegato.";
-            var chatSnippet = string.IsNullOrWhiteSpace(body.ChatContext)
-                ? string.Empty
-                : $"\n\nCRONOLOGIA CHAT RECENTE (per contesto):\n{body.ChatContext[..Math.Min(1500, body.ChatContext.Length)]}";
-
-            var systemPrompt = $"""
-                Sei un esperto che genera descrizioni concise e dettagliate di singoli concetti all'interno di una mappa concettuale.
-
-                REGOLE:
-                1. Rispondi ESCLUSIVAMENTE in {langName}.
-                2. {detailInst}
-                3. Scrivi 2-3 paragrafi brevi (massimo 200 parole totali).
-                4. NON usare elenchi puntati. Usa prosa fluida.
-                5. NON usare emoji.
-                6. NON menzionare la chat o il contesto — descrivi solo il concetto.
-                7. Riferisciti al concetto nel contesto dell'argomento principale "{body.Topic}".
-                8. Usa i nodi collegati come spunti per approfondire il concetto in relazione ad essi.
-                """;
-            var userPrompt = $"""
-                Argomento principale: "{body.Topic}"
-
-                Concetto da descrivere: "{body.NodeLabel}"
-                Categoria: {body.NodeGroup}
-
-                Nodi collegati (relazioni in entrata):
-                {parentContext}
-                {chatSnippet}
-
-                Genera una descrizione dettagliata del concetto "{body.NodeLabel}" nel contesto di "{body.Topic}".
-                """;
-
-            var description = (await client.CompleteAsync(new[]
-            {
-                new DeepSeekClient.Message("system", systemPrompt),
-                new DeepSeekClient.Message("user", userPrompt),
-            }, new DeepSeekClient.CompletionOptions { Temperature = 0.5, MaxTokens = 512 }, ct)).Trim();
-
-            if (description.Length > 0)
-            {
-                await NodeDescriptionsRepository.SaveAsync(body.ConceptMapId, body.NodeId, body.NodeLabel, body.NodeGroup, description, ct);
-            }
-            return Results.Ok(new NodeDescriptionResponse { Description = description, Cached = false });
         });
 
         // Rielaborazione inline del testo selezionato: restituisce il solo testo rielaborato.
@@ -151,7 +88,7 @@ public static class AiEndpoints
             messages.Add(new DeepSeekClient.Message("user", body.Message));
 
             var reply = await client.CompleteAsync(messages, new DeepSeekClient.CompletionOptions { Temperature = 0.7, MaxTokens = 2048 }, ct);
-            return Results.Ok(new PageChatResponse { Reply = reply });
+            return Results.Ok(new PageChatResponse { Reply = reply, ReplyBlocks = MarkdownRenderer.RenderDocument(reply) });
         });
 
         app.MapPost("/api/pages/{id}/enrich", () =>
@@ -167,7 +104,7 @@ public static class AiEndpoints
             messages.Add(new DeepSeekClient.Message("user", body.Question));
 
             var answer = await client.CompleteAsync(messages, new DeepSeekClient.CompletionOptions { Temperature = 0.7, MaxTokens = 2048 }, ct);
-            return Results.Ok(new ChatResponse { Question = body.Question, Answer = answer });
+            return Results.Ok(new ChatResponse { Question = body.Question, Answer = answer, AnswerBlocks = MarkdownRenderer.RenderDocument(answer) });
         });
 
         app.MapPost("/api/search", async (SearchRequest body, DeepSeekClient client, CancellationToken ct) =>
@@ -229,5 +166,137 @@ public static class AiEndpoints
 
             return Results.Ok(new TitleResponse { Title = title });
         });
+
+        // Descrizione AI di un nodo della mappa concettuale, con cache su DB.
+        // Il contesto (nodo, argomento, collegamenti) viene ricavato dalla mappa salvata.
+        app.MapPost("/api/node-description", async (NodeDescriptionRequest body, DeepSeekClient client, CancellationToken ct) =>
+        {
+            if (body.ConceptMapId <= 0 || string.IsNullOrWhiteSpace(body.NodeId))
+                return ApiResults.BadRequest("conceptMapId and nodeId are required for caching");
+
+            var map = await ConceptMapsRepository.GetByIdAsync(body.ConceptMapId, ct);
+            if (map is null) return ApiResults.NotFound("Concept map not found");
+            var node = map.Payload.Nodes.FirstOrDefault(n => n.Id == body.NodeId);
+            if (node is null) return ApiResults.NotFound("Node not found");
+
+            if (!body.Regenerate)
+            {
+                var cached = await NodeDescriptionsRepository.GetAsync(body.ConceptMapId, body.NodeId, ct);
+                if (cached is not null)
+                {
+                    return Results.Ok(new NodeDescriptionResponse { Description = cached, DescriptionBlocks = MarkdownRenderer.RenderDocument(cached), Cached = true });
+                }
+            }
+
+            var langName = Prompts.LanguageName(body.Language);
+            var detailInst = body.DetailLevel switch
+            {
+                "intermedio" => "Spiega con dettaglio tecnico moderato, per persone con conoscenze informatiche di base.",
+                "avanzato" => "Spiega in profondità, includendo dettagli implementativi, casi limite, e considerazioni architetturali.",
+                _ => "Spiega in modo semplice e accessibile, adatto a un pubblico generico. Usa analogie quotidiane.",
+            };
+            var parents = map.Payload.Edges
+                .Where(e => e.Target == node.Id)
+                .Select(e => map.Payload.Nodes.FirstOrDefault(n => n.Id == e.Source))
+                .Where(n => n is not null)
+                .Select(n => $"- \"{n!.Label}\" (relazione: {map.Payload.Edges.First(e => e.Target == node.Id && e.Source == n.Id).Relation})")
+                .ToList();
+            var parentContext = parents.Count > 0 ? string.Join('\n', parents) : "Nessun nodo collegato.";
+
+            var systemPrompt = $"""
+                Sei un esperto che genera descrizioni concise e dettagliate di singoli concetti all'interno di una mappa concettuale.
+
+                REGOLE:
+                1. Rispondi ESCLUSIVAMENTE in {langName}.
+                2. {detailInst}
+                3. Scrivi 2-3 paragrafi brevi (massimo 200 parole totali).
+                4. NON usare elenchi puntati. Usa prosa fluida.
+                5. NON usare emoji.
+                6. NON menzionare la chat o il contesto — descrivi solo il concetto.
+                7. Riferisciti al concetto nel contesto dell'argomento principale "{map.Payload.Topic}".
+                8. Usa i nodi collegati come spunti per approfondire il concetto in relazione ad essi.
+                """;
+            var userPrompt = $"""
+                Argomento principale: "{map.Payload.Topic}"
+
+                Concetto da descrivere: "{node.Label}"
+                Categoria: {node.Group}
+
+                Nodi collegati (relazioni in entrata):
+                {parentContext}
+
+                Genera una descrizione dettagliata del concetto "{node.Label}" nel contesto di "{map.Payload.Topic}".
+                """;
+
+            var description = (await client.CompleteAsync(new[]
+            {
+                new DeepSeekClient.Message("system", systemPrompt),
+                new DeepSeekClient.Message("user", userPrompt),
+            }, new DeepSeekClient.CompletionOptions { Temperature = 0.5, MaxTokens = 512 }, ct)).Trim();
+
+            if (description.Length > 0)
+            {
+                await NodeDescriptionsRepository.SaveAsync(body.ConceptMapId, body.NodeId, node.Label, node.Group, description, ct);
+            }
+            return Results.Ok(new NodeDescriptionResponse { Description = description, DescriptionBlocks = MarkdownRenderer.RenderDocument(description), Cached = false });
+        });
+
+        // Chat dedicata a un nodo: il contesto viene ricavato dalla mappa salvata e dalla descrizione in cache.
+        app.MapPost("/api/node-chat", async (NodeChatRequest body, DeepSeekClient client, CancellationToken ct) =>
+        {
+            if (body.ConceptMapId <= 0 || string.IsNullOrWhiteSpace(body.NodeId))
+                return ApiResults.BadRequest("conceptMapId and nodeId are required");
+            if (string.IsNullOrWhiteSpace(body.Message)) return ApiResults.BadRequest("message is required");
+
+            var map = await ConceptMapsRepository.GetByIdAsync(body.ConceptMapId, ct);
+            if (map is null) return ApiResults.NotFound("Concept map not found");
+            var node = map.Payload.Nodes.FirstOrDefault(n => n.Id == body.NodeId);
+            if (node is null) return ApiResults.NotFound("Node not found");
+
+            var description = await NodeDescriptionsRepository.GetAsync(body.ConceptMapId, body.NodeId, ct);
+            var parents = map.Payload.Edges
+                .Where(e => e.Target == node.Id)
+                .Select(e => map.Payload.Nodes.FirstOrDefault(n => n.Id == e.Source))
+                .Where(n => n is not null)
+                .Select(n => $"\"{n!.Label}\" ({map.Payload.Edges.First(e => e.Target == node.Id && e.Source == n.Id).Relation})")
+                .ToList();
+
+            var context = string.Join('\n', new[]
+            {
+                $"Stai rispondendo a una domanda di approfondimento sul concetto \"{node.Label}\" (categoria: {node.Group}) nell'ambito dell'argomento \"{map.Payload.Topic}\".",
+                description is not null ? $"Descrizione del concetto: {description}" : string.Empty,
+                parents.Count > 0 ? $"Collegato a: {string.Join(", ", parents)}." : string.Empty,
+                "Rispondi in modo conciso e pertinente al concetto specifico, non alla piattaforma in generale.",
+            }.Where(s => s.Length > 0));
+
+            var systemPrompt = Prompts.BuildChatSystemPrompt(body.Language, body.DetailLevel, context);
+            var messages = new List<DeepSeekClient.Message> { new("system", systemPrompt) };
+            messages.AddRange(body.History.Select(m => new DeepSeekClient.Message(m.Role, m.Content)));
+            messages.Add(new DeepSeekClient.Message("user", body.Message));
+
+            var reply = await client.CompleteAsync(messages, new DeepSeekClient.CompletionOptions { Temperature = 0.7, MaxTokens = 2048 }, ct);
+            return Results.Ok(new NodeChatResponse { Reply = reply, ReplyBlocks = MarkdownRenderer.RenderDocument(reply) });
+        });
+    }
+
+    /// <summary>Anteprima pronta alla UI delle operazioni proposte dall'AI.</summary>
+    private static AiPreview? BuildPreview(List<AiBlockOp> ops)
+    {
+        var allBlocks = ops.SelectMany(op => op.Blocks).ToList();
+        if (allBlocks.Count == 0) return null;
+
+        var label = ops[0].Type == AiBlockOpTypes.ReplaceAll
+            ? "Sostituisce tutto il contenuto"
+            : $"Aggiunge {allBlocks.Count} blocco{(allBlocks.Count != 1 ? "i" : string.Empty)}";
+
+        return new AiPreview
+        {
+            Label = label,
+            Items = allBlocks.Select(b => new AiPreviewItem
+            {
+                Type = b.Type.Replace('_', ' '),
+                Text = b.Text.Length > 120 ? b.Text[..120] + "…" : b.Text,
+            }).ToList(),
+        };
     }
 }

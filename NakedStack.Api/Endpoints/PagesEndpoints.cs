@@ -13,7 +13,12 @@ public static class PagesEndpoints
         pages.MapGet("/", async (CancellationToken ct) =>
         {
             var (tree, favorites) = await PagesRepository.GetTreeAndFavoritesAsync(ct);
-            return Results.Ok(new PageTreeResponse { Tree = tree, Favorites = favorites });
+            return Results.Ok(new PageTreeResponse
+            {
+                Tree = tree,
+                Favorites = favorites,
+                FirstPageId = tree.FirstOrDefault()?.Id ?? string.Empty,
+            });
         });
 
         // Crea la pagina insieme al primo blocco paragrafo: il client riceve lo stato completo.

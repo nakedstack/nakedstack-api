@@ -93,12 +93,12 @@ public static class ConceptMapEndpoints
         maps.MapPut("/positions", async (SavePositionsRequest body, CancellationToken ct) =>
         {
             if (body.ConceptMapId <= 0) return ApiResults.BadRequest("conceptMapId is required");
-            if (body.Positions is null) return ApiResults.BadRequest("positions object is required");
+            if (body.Nodes is null) return ApiResults.BadRequest("nodes are required");
 
             var existing = await ConceptMapsRepository.GetByIdAsync(body.ConceptMapId, ct);
             if (existing is null) return ApiResults.NotFound("Concept map not found");
 
-            existing.Payload.Positions = body.Positions;
+            existing.Payload.Positions = body.Nodes.ToDictionary(n => n.Id, n => new NodePosition { X = n.X, Y = n.Y });
             await ConceptMapsRepository.UpdatePayloadAsync(body.ConceptMapId, existing.Payload, ct);
             return Results.Ok(ConceptMapViewBuilder.Build(existing.Payload, existing.Id, existing.Version, new List<ConceptMapVersion>(), cached: false));
         });

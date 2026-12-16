@@ -51,6 +51,22 @@ public static class ConceptMapViewBuilder
         {
             positions.TryGetValue(n.Id, out var pos);
             var color = GroupColors.TryGetValue(n.Group, out var c) ? c : DefaultColor;
+            var connections = payload.Edges
+                .Where(e => e.Source == n.Id || e.Target == n.Id)
+                .Select(e =>
+                {
+                    var outgoing = e.Source == n.Id;
+                    var otherId = outgoing ? e.Target : e.Source;
+                    var other = payload.Nodes.FirstOrDefault(x => x.Id == otherId);
+                    return new NodeConnection
+                    {
+                        OtherNodeId = otherId,
+                        OtherNodeLabel = other?.Label ?? otherId,
+                        Relation = e.Relation,
+                        Direction = outgoing ? "outgoing" : "incoming",
+                    };
+                })
+                .ToList();
             return new FlowNode
             {
                 Id = n.Id,
@@ -63,10 +79,20 @@ public static class ConceptMapViewBuilder
                     Color = color,
                     TextColor = "#FFFFFF",
                     BorderColor = "#FFFFFF",
-                    HighlightEdgeIds = TraceAncestorEdges(n.Id, incoming),
+                    Connections = connections,
                 },
             };
         }).ToList();
+
+        // Per ogni arco: id dei nodi per cui va evidenziato (il nodo stesso e i suoi discendenti).
+        var ancestorCache = payload.Nodes.ToDictionary(n => n.Id, n => TraceAncestorEdges(n.Id, incoming));
+        foreach (var edge in edges)
+        {
+            edge.Data.HighlightForNodeIds = ancestorCache
+                .Where(kv => kv.Value.Contains(edge.Id))
+                .Select(kv => kv.Key)
+                .ToList();
+        }
 
         var legend = GroupColors.Select(kv => new LegendEntry { Group = kv.Key, Color = kv.Value }).ToList();
 
