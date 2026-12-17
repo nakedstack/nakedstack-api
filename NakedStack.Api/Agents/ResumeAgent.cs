@@ -5,6 +5,7 @@ using NakedStack.Api.Data;
 using NakedStack.Api.Rendering;
 using NakedStack.Api.Skills;
 using NakedStack.Contracts.Agents;
+using NakedStack.Contracts.Ai;
 using NakedStack.Contracts.Pages;
 
 namespace NakedStack.Api.Agents;
@@ -18,17 +19,20 @@ public sealed class ResumeAgent : IAgent
     private readonly LlmClient _client;
     private readonly SearchLibrarySkill _search;
     private readonly CreatePageSkill _createPage;
+    private readonly UpdatePageSkill _updatePage;
     private readonly PagePlacementDecider _placement;
 
     public ResumeAgent(
         LlmClient client,
         SearchLibrarySkill search,
         CreatePageSkill createPage,
+        UpdatePageSkill updatePage,
         PagePlacementDecider placement)
     {
         _client = client;
         _search = search;
         _createPage = createPage;
+        _updatePage = updatePage;
         _placement = placement;
     }
 
@@ -38,7 +42,7 @@ public sealed class ResumeAgent : IAgent
         Name = "Ripresa",
         Role = "Ripresa argomenti",
         Description = "l'utente riprende un argomento dalla memoria: continua la conversazione e propone cosa fare, creando una pagina solo se richiesto",
-        Skills = new List<SkillInfo> { _search.Info, _createPage.Info },
+        Skills = new List<SkillInfo> { _search.Info, _createPage.Info, _updatePage.Info },
     };
 
     public bool RequiresPage => false;
@@ -73,7 +77,9 @@ public sealed class ResumeAgent : IAgent
         messages.Add(new LlmClient.Message("user", context.Message));
 
         var reply = await _client.CompleteAsync(messages, new LlmClient.CompletionOptions { Temperature = 0.7, MaxTokens = 2048 }, ct);
-        await _search.IndexAnswerAsync(context.MemoryPageId, context.Message, reply);
+
+        // Integra l'approfondimento nel contenuto selezionato, per qualsiasi tipologia di memoria.
+        await IntegrateAsync(context, memoryTitle, memoryContent, reply, ct);
 
         var followUp = FollowUpQuestion(context.Language, existingPage is not null);
         var fullReply = $"{MarkdownRenderer.ToPlainText(reply)}\n\n{followUp.Prompt}";
@@ -86,6 +92,83 @@ public sealed class ResumeAgent : IAgent
             Question = followUp,
             RelatedPage = existingPage is not null ? new RelatedPage { Id = existingPage.Id, Title = existingPage.Title } : null,
         };
+    }
+
+    /// <summary>Integra l'approfondimento nel contenuto selezionato in base alla tipologia di memoria.</summary>
+    private async Task IntegrateAsync(AgentContext context, string memoryTitle, string memoryContent, string reply, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(reply)) return;
+
+        switch (context.MemorySourceType)
+        {
+            case "chat":
+            case "memory":
+                if (string.IsNullOrWhiteSpace(context.MemorySourceId)) return;
+                var memorySw = Stopwatch.StartNew();
+                await _search.IntegrateMemoryAsync(
+                    context.MemorySourceType,
+                    context.MemorySourceId,
+                    context.MemoryPageId,
+                    context.MemoryTitle ?? memoryTitle,
+                    context.MemoryContext ?? string.Empty,
+                    reply);
+                context.Trace.AddSkill(_search.Info, "integrazione memoria", memorySw.ElapsedMilliseconds);
+                break;
+
+            case "node":
+                await IntegrateNodeAsync(context, memoryContent, reply, ct);
+                break;
+
+            case "page":
+                await IntegratePageAsync(context, reply, ct);
+                break;
+        }
+    }
+
+    /// <summary>Aggiorna la descrizione del nodo e reindicizza il chunk della memoria.</summary>
+    private async Task IntegrateNodeAsync(AgentContext context, string memoryContent, string reply, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(context.MemorySourceId)) return;
+        var parts = context.MemorySourceId.Split(':', 2);
+        if (parts.Length != 2 || !long.TryParse(parts[0], out var conceptMapId)) return;
+        var nodeId = parts[1];
+
+        var map = await ConceptMapsRepository.GetByIdAsync(conceptMapId, ct);
+        if (map is null) return;
+        var node = map.Payload.Nodes.FirstOrDefault(n => n.Id == nodeId);
+        if (node is null) return;
+
+        var combined = string.IsNullOrWhiteSpace(memoryContent)
+            ? reply.Trim()
+            : $"{memoryContent.Trim()}\n\n{reply.Trim()}";
+
+        var sw = Stopwatch.StartNew();
+        await NodeDescriptionsRepository.SaveAsync(conceptMapId, nodeId, node.Label, node.Group, combined, ct);
+        await _search.IndexNodeDescriptionAsync(conceptMapId, nodeId, node.Label, combined);
+        context.Trace.AddSkill(_search.Info, "descrizione nodo aggiornata", sw.ElapsedMilliseconds);
+    }
+
+    /// <summary>Aggiunge l'approfondimento come nuovi blocchi alla pagina selezionata e la reindicizza.</summary>
+    private async Task IntegratePageAsync(AgentContext context, string reply, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(context.MemoryPageId)) return;
+        var page = await PagesRepository.GetPageAsync(context.MemoryPageId, ct);
+        if (page is null) return;
+
+        var blocks = MarkdownBlocks.ToBlocks(reply);
+        if (blocks.Count == 0) return;
+
+        var sw = Stopwatch.StartNew();
+        await _updatePage.ExecuteAsync(new SkillContext
+        {
+            PageId = page.Id,
+            BlockOps = new List<AiBlockOp>
+            {
+                new() { Type = AiBlockOpTypes.Append, Blocks = blocks },
+            },
+            Trace = context.Trace,
+        }, ct);
+        context.Trace.AddSkill(_updatePage.Info, "contenuto aggiunto alla pagina", sw.ElapsedMilliseconds);
     }
 
     private async Task<AgentResult> CreatePageFromMemoryAsync(AgentContext context, string memoryTitle, string memoryContent, CancellationToken ct)

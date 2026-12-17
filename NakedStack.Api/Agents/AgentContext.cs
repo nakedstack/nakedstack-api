@@ -31,6 +31,7 @@ public sealed class AgentContext
     public string? MemoryContext { get; init; }
     public string? MemoryTitle { get; init; }
     public string? MemorySourceType { get; init; }
+    public string? MemorySourceId { get; init; }
     public string? MemoryPageId { get; init; }
 
     /// <summary>Traccia delle attivita svolte per questa richiesta.</summary>

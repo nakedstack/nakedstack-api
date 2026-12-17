@@ -93,6 +93,19 @@ public sealed class RagService
         }
     }
 
+    /// <summary>Integra un nuovo approfondimento nel contenuto di un chunk esistente della memoria.</summary>
+    public async Task IntegrateMemoryAsync(
+        string sourceType, string sourceId, string? pageId, string title, string existingContent, string addition, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(addition)) return;
+        var combined = string.IsNullOrWhiteSpace(existingContent)
+            ? addition.Trim()
+            : $"{existingContent.Trim()}\n\n{addition.Trim()}";
+        if (combined.Length > MaxChunkChars) combined = combined[^MaxChunkChars..].TrimStart();
+        var embedding = await _embeddings.EmbedAsync(combined, ct);
+        await RagRepository.UpsertChunkAsync(sourceType, sourceId, pageId, title, combined, embedding, ct);
+    }
+
     /// <summary>Spezza un testo in parti di lunghezza massima indicata, preferendo i confini di paragrafo.</summary>
     private static List<string> SplitText(string text, int maxChars)
     {
@@ -158,6 +171,20 @@ public sealed class RagService
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Indicizzazione RAG fallita per un'informazione dell'utente");
+        }
+    }
+
+    /// <summary>Integra un approfondimento nella memoria ignorando gli errori.</summary>
+    public async Task IntegrateMemorySafeAsync(
+        string sourceType, string sourceId, string? pageId, string title, string existingContent, string addition)
+    {
+        try
+        {
+            await IntegrateMemoryAsync(sourceType, sourceId, pageId, title, existingContent, addition);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Integrazione RAG fallita per il contenuto {SourceId}", sourceId);
         }
     }
 

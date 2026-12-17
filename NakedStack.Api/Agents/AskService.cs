@@ -30,6 +30,7 @@ public sealed class AskService
         string? memoryContext = null;
         string? memoryTitle = null;
         string? memorySourceType = null;
+        string? memorySourceId = null;
         string? memoryPageId = null;
         if (body.MemoryId is > 0)
         {
@@ -39,6 +40,7 @@ public sealed class AskService
                 memoryContext = memory.Content;
                 memoryTitle = memory.Title;
                 memorySourceType = memory.SourceType;
+                memorySourceId = memory.SourceId;
                 memoryPageId = memory.PageId;
             }
         }
@@ -55,6 +57,7 @@ public sealed class AskService
             MemoryContext = memoryContext,
             MemoryTitle = memoryTitle,
             MemorySourceType = memorySourceType,
+            MemorySourceId = memorySourceId,
             MemoryPageId = memoryPageId,
             Trace = trace,
         };

@@ -1,6 +1,7 @@
 using NakedStack.Api.Ai;
 using NakedStack.Api.Data;
 using NakedStack.Api.Rag;
+using NakedStack.Api.Rendering;
 using NakedStack.Contracts.Rag;
 
 namespace NakedStack.Api.Endpoints;
@@ -40,6 +41,10 @@ public static class RagEndpoints
         rag.MapGet("/memory", async (string? sourceType, int? limit, int? offset, CancellationToken ct) =>
         {
             var items = await RagRepository.ListMemoryAsync(sourceType, limit ?? 100, offset ?? 0, ct);
+            foreach (var item in items)
+            {
+                item.ContentBlocks = MarkdownRenderer.RenderDocument(item.Content);
+            }
             var total = await RagRepository.CountMemoryAsync(sourceType, ct);
             return Results.Ok(new RagMemoryListResponse { Items = items, Total = total });
         });
