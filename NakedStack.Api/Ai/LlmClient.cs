@@ -2,6 +2,7 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using NakedStack.Api.Configuration;
 
 namespace NakedStack.Api.Ai;
 
@@ -15,7 +16,7 @@ public static class LlmRoles
 /// <summary>
 /// Client per l'API chat completions compatibile OpenAI (OpenRouter di default).
 /// Le decisioni (pertinenza RAG, scelta azione) sono delegate a JevClient (/decisions).
-/// Configurazione da ambiente/.env:
+/// Configurazione da appsettings, launchSettings o variabili d'ambiente:
 ///   LLM_BASE_URL (default https://openrouter.ai/api/v1)
 ///   LLM_API_KEY (fallback OPENROUTER_API_KEY, DEEPSEEK_API_KEY)
 ///   LLM_MODEL_CHAT (default deepseek/deepseek-chat)
@@ -35,25 +36,16 @@ public sealed class LlmClient
     }
 
     private string ResolveApiKey()
-        => _configuration["LLM_API_KEY"]
-            ?? _configuration["OPENROUTER_API_KEY"]
-            ?? _configuration["DEEPSEEK_API_KEY"]
-            ?? Environment.GetEnvironmentVariable("LLM_API_KEY")
-            ?? Environment.GetEnvironmentVariable("OPENROUTER_API_KEY")
-            ?? Environment.GetEnvironmentVariable("DEEPSEEK_API_KEY")
+        => ConfigValue.FirstNonEmpty(_configuration, "LLM_API_KEY", "OPENROUTER_API_KEY", "DEEPSEEK_API_KEY")
             ?? throw new InvalidOperationException("Nessuna chiave API configurata (LLM_API_KEY, OPENROUTER_API_KEY o DEEPSEEK_API_KEY)");
 
     private string ResolveBaseUrl()
-        => (_configuration["LLM_BASE_URL"] ?? Environment.GetEnvironmentVariable("LLM_BASE_URL") ?? DefaultBaseUrl).TrimEnd('/');
+        => (ConfigValue.FirstNonEmpty(_configuration, "LLM_BASE_URL") ?? DefaultBaseUrl).TrimEnd('/');
 
     /// <summary>Modello di generazione testo.</summary>
     public string ResolveModel(string role)
     {
-        return _configuration["LLM_MODEL_CHAT"]
-            ?? _configuration["LLM_MODEL"]
-            ?? Environment.GetEnvironmentVariable("LLM_MODEL_CHAT")
-            ?? Environment.GetEnvironmentVariable("LLM_MODEL")
-            ?? DefaultChatModel;
+        return ConfigValue.FirstNonEmpty(_configuration, "LLM_MODEL_CHAT", "LLM_MODEL") ?? DefaultChatModel;
     }
 
     public sealed record Message(string Role, string Content);

@@ -111,7 +111,7 @@ public static class PagesRepository
             VALUES ($1, $2, $3)
             RETURNING *
             """);
-        cmd.Parameters.AddWithValue(data.Title ?? "Untitled");
+        cmd.Parameters.AddWithValue(data.Title ?? "Nuova pagina");
         cmd.Parameters.AddWithValue(ParseNullableGuid(data.ParentId) is { } parent ? parent : DBNull.Value);
         cmd.Parameters.AddWithValue((object?)data.Icon ?? DBNull.Value);
         await using var reader = await cmd.ExecuteReaderAsync(ct);

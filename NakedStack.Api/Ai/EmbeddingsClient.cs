@@ -2,12 +2,13 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using NakedStack.Api.Configuration;
 
 namespace NakedStack.Api.Ai;
 
 /// <summary>
 /// Client per l'API embeddings compatibile OpenAI (OpenRouter di default).
-/// Configurazione da ambiente/.env:
+/// Configurazione da appsettings, launchSettings o variabili d'ambiente:
 ///   LLM_BASE_URL (default https://openrouter.ai/api/v1)
 ///   LLM_API_KEY (fallback OPENROUTER_API_KEY, DEEPSEEK_API_KEY)
 ///   LLM_MODEL_EMBEDDING (obbligatorio: modello di embedding, es. cohere/embed-multilingual-v3.0)
@@ -26,21 +27,15 @@ public sealed class EmbeddingsClient
     }
 
     /// <summary>Modello di embedding dichiarato tramite LLM_MODEL_EMBEDDING (nessun default implicito).</summary>
-    public string Model => _configuration["LLM_MODEL_EMBEDDING"]
-        ?? Environment.GetEnvironmentVariable("LLM_MODEL_EMBEDDING")
-        ?? throw new InvalidOperationException("LLM_MODEL_EMBEDDING environment variable is not set");
+    public string Model => ConfigValue.FirstNonEmpty(_configuration, "LLM_MODEL_EMBEDDING")
+        ?? throw new InvalidOperationException("LLM_MODEL_EMBEDDING non configurato");
 
     private string ResolveApiKey()
-        => _configuration["LLM_API_KEY"]
-            ?? _configuration["OPENROUTER_API_KEY"]
-            ?? _configuration["DEEPSEEK_API_KEY"]
-            ?? Environment.GetEnvironmentVariable("LLM_API_KEY")
-            ?? Environment.GetEnvironmentVariable("OPENROUTER_API_KEY")
-            ?? Environment.GetEnvironmentVariable("DEEPSEEK_API_KEY")
+        => ConfigValue.FirstNonEmpty(_configuration, "LLM_API_KEY", "OPENROUTER_API_KEY", "DEEPSEEK_API_KEY")
             ?? throw new InvalidOperationException("Nessuna chiave API configurata (LLM_API_KEY, OPENROUTER_API_KEY o DEEPSEEK_API_KEY)");
 
     private string ResolveBaseUrl()
-        => (_configuration["LLM_BASE_URL"] ?? Environment.GetEnvironmentVariable("LLM_BASE_URL") ?? DefaultBaseUrl).TrimEnd('/');
+        => (ConfigValue.FirstNonEmpty(_configuration, "LLM_BASE_URL") ?? DefaultBaseUrl).TrimEnd('/');
 
     /// <summary>Calcola l'embedding di un singolo testo.</summary>
     public async Task<float[]> EmbedAsync(string text, CancellationToken ct = default)

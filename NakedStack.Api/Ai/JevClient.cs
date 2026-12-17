@@ -2,6 +2,7 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using NakedStack.Api.Configuration;
 
 namespace NakedStack.Api.Ai;
 
@@ -24,21 +25,14 @@ public sealed class JevClient
         _configuration = configuration;
     }
 
-    public string Model => _configuration["LLM_MODEL_DECISION"]
-        ?? Environment.GetEnvironmentVariable("LLM_MODEL_DECISION")
-        ?? DefaultDecisionModel;
+    public string Model => ConfigValue.FirstNonEmpty(_configuration, "LLM_MODEL_DECISION") ?? DefaultDecisionModel;
 
     private string ResolveApiKey()
-        => _configuration["LLM_API_KEY"]
-            ?? _configuration["OPENROUTER_API_KEY"]
-            ?? _configuration["DEEPSEEK_API_KEY"]
-            ?? Environment.GetEnvironmentVariable("LLM_API_KEY")
-            ?? Environment.GetEnvironmentVariable("OPENROUTER_API_KEY")
-            ?? Environment.GetEnvironmentVariable("DEEPSEEK_API_KEY")
+        => ConfigValue.FirstNonEmpty(_configuration, "LLM_API_KEY", "OPENROUTER_API_KEY", "DEEPSEEK_API_KEY")
             ?? throw new InvalidOperationException("Nessuna chiave API configurata (LLM_API_KEY, OPENROUTER_API_KEY o DEEPSEEK_API_KEY)");
 
     private string ResolveBaseUrl()
-        => (_configuration["LLM_BASE_URL"] ?? Environment.GetEnvironmentVariable("LLM_BASE_URL") ?? DefaultBaseUrl).TrimEnd('/');
+        => (ConfigValue.FirstNonEmpty(_configuration, "LLM_BASE_URL") ?? DefaultBaseUrl).TrimEnd('/');
 
     /// <summary>Risposta a una domanda predicate: probabilita (0..1) che il predicato sia vero.</summary>
     public async Task<double> PredicateAsync(string state, string predicate, string trueCriteria, string falseCriteria, CancellationToken ct = default)

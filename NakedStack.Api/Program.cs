@@ -5,11 +5,13 @@ using NakedStack.Api.Endpoints;
 using NakedStack.Api.Rag;
 using NakedStack.Contracts;
 
-// Carica .env (chiave DeepSeek, DATABASE_URL, CORS) prima di costruire l'applicazione.
+// Carica .env come fallback (chiave LLM, DATABASE_URL, CORS) prima di costruire l'applicazione.
 EnvFile.Load(AppContext.BaseDirectory);
 EnvFile.Load(Directory.GetCurrentDirectory());
 
 var builder = WebApplication.CreateBuilder(args);
+
+Db.Configure(builder.Configuration);
 
 builder.Services.ConfigureHttpJsonOptions(options =>
 {
@@ -24,7 +26,7 @@ builder.Services.AddHttpClient<JevClient>();
 builder.Services.AddSingleton<RagService>();
 builder.Services.AddSingleton<PageAiDecider>();
 
-var allowedOrigins = (builder.Configuration["CORS_ORIGINS"] ?? "http://localhost:3000")
+var allowedOrigins = (ConfigValue.FirstNonEmpty(builder.Configuration, "CORS_ORIGINS") ?? "http://localhost:3000")
     .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
 builder.Services.AddCors(options =>

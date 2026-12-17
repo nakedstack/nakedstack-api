@@ -51,7 +51,7 @@ public static class EnvFile
                 value = value[1..^1];
             }
 
-            if (Environment.GetEnvironmentVariable(key) is null)
+            if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(key)))
             {
                 Environment.SetEnvironmentVariable(key, value);
             }

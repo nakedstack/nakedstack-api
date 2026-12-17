@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Configuration;
+using NakedStack.Api.Configuration;
 using Npgsql;
 
 namespace NakedStack.Api.Data;
@@ -6,7 +8,14 @@ namespace NakedStack.Api.Data;
 public static class Db
 {
     private static NpgsqlDataSource? _dataSource;
+    private static string? _configuredConnectionString;
     private static readonly object Sync = new();
+
+    /// <summary>Imposta la stringa di connessione dalla configurazione dell'applicazione.</summary>
+    public static void Configure(IConfiguration configuration)
+    {
+        _configuredConnectionString = ConfigValue.FirstNonEmpty(configuration, "DATABASE_URL", "ConnectionStrings:Postgres");
+    }
 
     public static NpgsqlDataSource DataSource
     {
@@ -25,7 +34,8 @@ public static class Db
 
     private static string ResolveConnectionString()
     {
-        var raw = Environment.GetEnvironmentVariable("DATABASE_URL")
+        var raw = _configuredConnectionString
+            ?? Environment.GetEnvironmentVariable("DATABASE_URL")
             ?? Environment.GetEnvironmentVariable("ConnectionStrings__Postgres")
             ?? "postgresql://nakedstack:nakedstack@localhost:5434/nakedstack";
         return ToConnectionString(raw);

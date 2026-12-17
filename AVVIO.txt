@@ -1,0 +1,29 @@
+nakedstack-api - Come avviare il backend
+
+Prerequisiti
+- .NET 10 SDK
+- PostgreSQL 16 con estensione pgvector (oppure avviare il database con docker compose dalla cartella docker)
+
+Configurazione
+La configurazione sta in:
+- NakedStack.Api/appsettings.json: valori di default (CORS_ORIGINS, DATABASE_URL, LLM_API_KEY, LLM_BASE_URL, LLM_MODEL_CHAT, LLM_MODEL_DECISION, LLM_MODEL_EMBEDDING)
+- NakedStack.Api/Properties/launchSettings.json: profilo di avvio locale (URL, ASPNETCORE_ENVIRONMENT, LLM_API_KEY)
+
+Inserire LLM_API_KEY in launchSettings.json (environmentVariables) oppure come variabile d'ambiente.
+Non committare la chiave API.
+
+Fallback: se presente, viene caricato anche un file .env nella cartella nakedstack-api o docker/.env nella radice del workspace.
+
+Avvio
+Dalla cartella nakedstack-api:
+  dotnet run --project NakedStack.Api
+
+Il backend ascolta su http://localhost:5080.
+Health check: GET http://localhost:5080/health
+
+Build
+  dotnet build NakedStack.sln
+
+Note
+- Lo schema del database viene inizializzato all'avvio (SchemaInitializer).
+- Il progetto referenzia la libreria nakedstack-contracts.
