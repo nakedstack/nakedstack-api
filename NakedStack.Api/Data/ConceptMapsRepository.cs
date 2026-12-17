@@ -183,6 +183,15 @@ public static class ConceptMapsRepository
         return await cmd.ExecuteNonQueryAsync(ct) > 0;
     }
 
+    /// <summary>Restituisce la pagina/cartella che contiene il grafico, anche se il grafico e eliminato.</summary>
+    public static async Task<string?> GetParentPageIdAsync(long conceptMapId, CancellationToken ct = default)
+    {
+        await using var cmd = Db.DataSource.CreateCommand("SELECT parent_page_id FROM concept_maps WHERE id = $1");
+        cmd.Parameters.AddWithValue(conceptMapId);
+        var result = await cmd.ExecuteScalarAsync(ct);
+        return result is Guid guid ? guid.ToString() : null;
+    }
+
     /// <summary>Sposta un grafico in una pagina/cartella o in radice (parentPageId null).</summary>
     public static async Task<bool> UpdateParentPageAsync(long conceptMapId, string? parentPageId, CancellationToken ct = default)
     {

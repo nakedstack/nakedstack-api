@@ -21,6 +21,7 @@ public sealed class OrganizerAgent : IAgent
     private readonly CreateFolderSkill _createFolder;
     private readonly MoveItemSkill _moveItem;
     private readonly ReorganizeLibrarySkill _reorganize;
+    private readonly FolderProfileService _folderProfiles;
 
     public OrganizerAgent(
         LlmClient client,
@@ -28,7 +29,8 @@ public sealed class OrganizerAgent : IAgent
         PagePlacementDecider placement,
         CreateFolderSkill createFolder,
         MoveItemSkill moveItem,
-        ReorganizeLibrarySkill reorganize)
+        ReorganizeLibrarySkill reorganize,
+        FolderProfileService folderProfiles)
     {
         _client = client;
         _jev = jev;
@@ -36,6 +38,7 @@ public sealed class OrganizerAgent : IAgent
         _createFolder = createFolder;
         _moveItem = moveItem;
         _reorganize = reorganize;
+        _folderProfiles = folderProfiles;
     }
 
     public AgentInfo Info => new()
@@ -143,7 +146,7 @@ public sealed class OrganizerAgent : IAgent
             return AskClarification($"Non ho trovato \"{request.ItemTitle}\". Quale elemento vuoi spostare?");
         }
 
-        var folder = FindFolder(request.TargetFolderName, pages);
+        var folder = await FindFolderAsync(request.TargetFolderName, pages, ct);
         string? targetId = folder?.Id;
         if (folder is null && !string.IsNullOrWhiteSpace(request.TargetFolderName))
         {
@@ -223,14 +226,37 @@ public sealed class OrganizerAgent : IAgent
         return null;
     }
 
-    private static Page? FindFolder(string name, List<Page> pages)
+    private async Task<Page?> FindFolderAsync(string name, List<Page> pages, CancellationToken ct)
     {
         var normalized = Normalize(name);
         if (normalized.Length == 0) return null;
-        return pages.Where(p => p.Kind == PageKinds.Folder)
-            .FirstOrDefault(p => Normalize(p.Title) == normalized)
-            ?? pages.Where(p => p.Kind == PageKinds.Folder)
-                .FirstOrDefault(p => Normalize(p.Title).Contains(normalized) || normalized.Contains(Normalize(p.Title)));
+        var folders = pages.Where(p => p.Kind == PageKinds.Folder).ToList();
+        var byTitle = folders.FirstOrDefault(p => Normalize(p.Title) == normalized)
+            ?? folders.FirstOrDefault(p => Normalize(p.Title).Contains(normalized) || normalized.Contains(Normalize(p.Title)));
+        if (byTitle is not null) return byTitle;
+
+        foreach (var folder in folders)
+        {
+            var profile = await _folderProfiles.GetProfileAsync(folder.Id, ct);
+            if (profile is null) continue;
+            var labels = profile.Tags
+                .Concat(profile.Themes)
+                .Concat(profile.Topics)
+                .Concat(profile.Keywords)
+                .Concat(profile.Synonyms)
+                .Concat(profile.Entities)
+                .Concat(profile.PlacementHints)
+                .Concat(new[] { profile.Summary });
+            if (labels.Any(label =>
+            {
+                var candidate = Normalize(label);
+                return candidate.Length >= 3 && (candidate.Contains(normalized) || normalized.Contains(candidate));
+            }))
+            {
+                return folder;
+            }
+        }
+        return null;
     }
 
     private static string Normalize(string value)

@@ -1,3 +1,4 @@
+using NakedStack.Api.Agents;
 using NakedStack.Api.Data;
 using NakedStack.Contracts.Agents;
 using NakedStack.Contracts.Pages;
@@ -7,6 +8,13 @@ namespace NakedStack.Api.Skills;
 /// <summary>Skill per spostare una pagina, una cartella o un grafico in un'altra cartella o in radice.</summary>
 public sealed class MoveItemSkill : ILibrarySkill
 {
+    private readonly FolderProfileService _folderProfiles;
+
+    public MoveItemSkill(FolderProfileService folderProfiles)
+    {
+        _folderProfiles = folderProfiles;
+    }
+
     public SkillInfo Info => new()
     {
         Id = "move_item",
@@ -30,8 +38,13 @@ public sealed class MoveItemSkill : ILibrarySkill
                 var parent = await PagesRepository.GetPageAsync(parentId, ct);
                 if (parent is null) return new SkillResult { Success = false, Message = "Cartella di destinazione non trovata." };
             }
+            var graph = await ConceptMapsRepository.GetByIdAsync(conceptMapId, ct);
+            if (graph is null) return new SkillResult { Success = false, Message = "Grafico non trovato." };
+            var oldGraphParentId = graph.ParentPageId;
             var moved = await ConceptMapsRepository.UpdateParentPageAsync(conceptMapId, parentId, ct);
             if (!moved) return new SkillResult { Success = false, Message = "Grafico non trovato." };
+            await _folderProfiles.MarkAncestorsStaleAsync(oldGraphParentId, ct);
+            await _folderProfiles.MarkAncestorsStaleAsync(parentId, ct);
             var (tree, favorites) = await PagesRepository.GetTreeAndFavoritesAsync(ct);
             return new SkillResult
             {
@@ -55,11 +68,15 @@ public sealed class MoveItemSkill : ILibrarySkill
                 return new SkillResult { Success = false, Message = "Non posso spostare una cartella dentro un suo discendente." };
         }
 
+        var oldParentId = page.ParentId;
         var updated = await PagesRepository.UpdatePageAsync(page.Id, new UpdatePageRequest
         {
             ParentId = parentId,
         }, ct);
         if (updated is null) return new SkillResult { Success = false, Message = "Spostamento non riuscito." };
+
+        await _folderProfiles.MarkAncestorsStaleAsync(oldParentId, ct);
+        await _folderProfiles.MarkAncestorsStaleAsync(page.Id, ct);
 
         var (nextTree, nextFavorites) = await PagesRepository.GetTreeAndFavoritesAsync(ct);
         return new SkillResult

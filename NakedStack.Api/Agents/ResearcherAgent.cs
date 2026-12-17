@@ -6,7 +6,6 @@ using NakedStack.Api.Rendering;
 using NakedStack.Api.Skills;
 using NakedStack.Contracts.Agents;
 using NakedStack.Contracts.Pages;
-using NakedStack.Contracts.Rag;
 
 namespace NakedStack.Api.Agents;
 
@@ -20,17 +19,20 @@ public sealed class ResearcherAgent : IAgent
     private readonly SearchLibrarySkill _search;
     private readonly CreatePageSkill _createPage;
     private readonly PagePlacementDecider _placement;
+    private readonly PageTopicMatcher _pageMatcher;
 
     public ResearcherAgent(
         LlmClient client,
         SearchLibrarySkill search,
         CreatePageSkill createPage,
-        PagePlacementDecider placement)
+        PagePlacementDecider placement,
+        PageTopicMatcher pageMatcher)
     {
         _client = client;
         _search = search;
         _createPage = createPage;
         _placement = placement;
+        _pageMatcher = pageMatcher;
     }
 
     public AgentInfo Info => new()
@@ -53,7 +55,7 @@ public sealed class ResearcherAgent : IAgent
         var search = await _search.ExecuteAsync(new SkillContext { Query = searchQuery, TopK = 5, Trace = context.Trace }, ct);
         context.Trace.AddSkill(_search.Info, $"{search.Chunks.Count} passaggi", searchSw.ElapsedMilliseconds);
 
-        var existingPage = await FindExistingPageAsync(search.Chunks, context.MemoryTitle ?? context.Message, ct);
+        var existingPage = await _pageMatcher.FindExistingPageAsync(context.MemoryTitle ?? context.Message, search.Chunks, null, ct);
 
         var contextText = string.Join("\n\n", new[] { context.BuildMemoryContext(), context.ExtraContext ?? string.Empty, search.Context }.Where(s => s.Length > 0));
         var systemPrompt = Prompts.BuildChatSystemPrompt(context.Language, context.DetailLevel, contextText);
@@ -73,7 +75,7 @@ public sealed class ResearcherAgent : IAgent
                 Reply = MarkdownRenderer.ToPlainText(reply),
                 ReplyBlocks = MarkdownRenderer.RenderDocument(reply),
                 Sources = search.Chunks,
-                RelatedPage = new RelatedPage { Id = existingPage.PageId!, Title = existingPage.Title },
+                RelatedPage = new RelatedPage { Id = existingPage.Id, Title = existingPage.Title },
             };
         }
 
@@ -106,43 +108,6 @@ public sealed class ResearcherAgent : IAgent
         };
     }
 
-    /// <summary>Trova una pagina esistente e non eliminata pertinente alla domanda.</summary>
-    private static async Task<RagChunk?> FindExistingPageAsync(List<RagChunk> chunks, string? title, CancellationToken ct)
-    {
-        foreach (var chunk in chunks)
-        {
-            if (chunk.SourceType != "page" || string.IsNullOrWhiteSpace(chunk.PageId)) continue;
-            if ((chunk.RerankScore ?? 0) < 0.6 && chunk.Score < 0.55) continue;
-            var page = await PagesRepository.GetPageAsync(chunk.PageId, ct);
-            if (page is not null) return chunk;
-        }
-
-        var titleMatch = await FindPageByTitleAsync(title, ct);
-        if (titleMatch is not null)
-        {
-            return new RagChunk { SourceType = "page", PageId = titleMatch.Id, Title = titleMatch.Title };
-        }
-        return null;
-    }
-
-    private static async Task<Page?> FindPageByTitleAsync(string? title, CancellationToken ct)
-    {
-        if (string.IsNullOrWhiteSpace(title)) return null;
-        var normalized = NormalizeTitle(title);
-        if (normalized.Length < 3) return null;
-        var pages = await PagesRepository.GetPagesAsync(ct);
-        foreach (var page in pages)
-        {
-            var candidate = NormalizeTitle(page.Title);
-            if (candidate.Length < 3) continue;
-            if (candidate == normalized || candidate.Contains(normalized) || normalized.Contains(candidate))
-                return page;
-        }
-        return null;
-    }
-
-    private static string NormalizeTitle(string title)
-        => new string(title.ToLowerInvariant().Where(char.IsLetterOrDigit).ToArray());
 
     private static string? CleanTitle(string? title)
     {

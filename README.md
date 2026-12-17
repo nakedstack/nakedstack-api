@@ -55,6 +55,8 @@ Altri componenti:
 - `MessageIntentDecider` — classifica ogni messaggio in `greeting`, `request`, `question`, `answer`, `insult`, `other`.
 - `DetailLevelDecider` — decide con JEV il livello di dettaglio (`base`, `intermedio`, `avanzato`).
 - `PagePlacementDecider` — decide con JEV dove collocare pagine, cartelle e grafici.
+- `PageTopicMatcher` — trova una pagina esistente sullo stesso argomento verificando con JEV la pertinenza del candidato e confrontando il titolo.
+- `FolderProfileService` — genera e mantiene il profilo delle cartelle (sintesi, tag, temi, argomenti, parole chiave, sinonimi, entita, tipi di contenuto, toni, riflessioni, domande, domande aperte, prerequisiti, argomenti correlati, casi d'uso, esempi, rischi, prossimi passi, fonti, suggerimenti di collocazione, cosa non appartiene, pubblico, difficolta, lingua, stato) e lo usa per aiutare JEV.
 - `PageAiDecider` — decide con JEV l'azione sulla pagina (`chat`, `append`, `rewrite`, `generate`).
 - `AskService` — esegue la pipeline completa di una richiesta.
 - `WorkTrace` — raccoglie le fasi di lavoro (`WorkStep`) e le notifica in tempo reale.
@@ -155,7 +157,7 @@ Altri componenti:
 
 ## Schema database
 
-- `pages` — `kind` (`page` o `folder`), `parent_id`, `deleted_at`.
+- `pages` — `kind` (`page` o `folder`), `parent_id`, `folder_profile` JSONB, `deleted_at`.
 - `blocks` — blocchi della pagina, `content` JSONB (incluso `table`).
 - `concept_maps` — `topic_id`, `language`, `version`, `payload`, `parent_page_id`, `deleted_at`.
 - `node_descriptions` — cache descrizioni dei nodi.
@@ -189,7 +191,7 @@ Il servizio ascolta su `http://localhost:5080`. Health check: `GET /health`.
 
 ## Endpoint principali
 
-- `/api/pages` — albero pagine, preferiti, cestino, antenati, creazione, modifica, eliminazione logica/definitiva, ripristino.
+- `/api/pages` — albero pagine, preferiti, cestino, antenati, profilo cartella (`GET /api/pages/{id}/profile`), creazione, modifica, eliminazione logica/definitiva, ripristino.
 - `/api/blocks` — creazione, modifica, riordino, sostituzione e cancellazione blocchi; ogni mutazione reindicizza la pagina.
 - `/api/agents` — catalogo degli agenti e delle loro skill.
 - `/api/ai/ask` — richiesta unificata all'assistente; con `memoryId` riprende un contenuto della memoria.

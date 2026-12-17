@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
+using NakedStack.Api.Agents;
 using NakedStack.Api.Ai;
 using NakedStack.Api.Data;
 using NakedStack.Contracts;
@@ -20,17 +21,20 @@ public sealed class ReorganizeLibrarySkill : ILibrarySkill
     private readonly LlmClient _client;
     private readonly CreateFolderSkill _createFolder;
     private readonly MoveItemSkill _moveItem;
+    private readonly FolderProfileService _folderProfiles;
 
     public ReorganizeLibrarySkill(
         JevClient jev,
         LlmClient client,
         CreateFolderSkill createFolder,
-        MoveItemSkill moveItem)
+        MoveItemSkill moveItem,
+        FolderProfileService folderProfiles)
     {
         _jev = jev;
         _client = client;
         _createFolder = createFolder;
         _moveItem = moveItem;
+        _folderProfiles = folderProfiles;
     }
 
     public SkillInfo Info => new()
@@ -44,7 +48,7 @@ public sealed class ReorganizeLibrarySkill : ILibrarySkill
     {
         var pages = await PagesRepository.GetPagesAsync(ct);
         var graphs = await ConceptMapsRepository.GetListAsync(context.Language, ct);
-        var structure = BuildStructure(pages, graphs);
+        var structure = await BuildStructureAsync(pages, graphs, ct);
 
         // 1. JEV decide se la biblioteca ha bisogno di riorganizzazione.
         var needsReorg = false;
@@ -227,7 +231,7 @@ public sealed class ReorganizeLibrarySkill : ILibrarySkill
         }
     }
 
-    private static string BuildStructure(List<Page> pages, List<ConceptMapSummary> graphs)
+    private async Task<string> BuildStructureAsync(List<Page> pages, List<ConceptMapSummary> graphs, CancellationToken ct)
     {
         var sb = new StringBuilder();
         var byId = pages.ToDictionary(p => p.Id, p => p.Title);
@@ -240,7 +244,9 @@ public sealed class ReorganizeLibrarySkill : ILibrarySkill
             foreach (var folder in folders)
             {
                 var parent = folder.ParentId is not null && byId.TryGetValue(folder.ParentId, out var parentTitle) ? parentTitle : "(radice)";
-                sb.AppendLine($"- \"{folder.Title}\" (id: {folder.Id}, genitore: {parent})");
+                var profile = await _folderProfiles.GetProfileAsync(folder.Id, ct);
+                var profileText = FolderProfileService.BuildProfileText(profile);
+                sb.AppendLine($"- \"{folder.Title}\" (id: {folder.Id}, genitore: {parent}){profileText}");
             }
         }
 

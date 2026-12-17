@@ -1,3 +1,4 @@
+using NakedStack.Api.Agents;
 using NakedStack.Api.Data;
 using NakedStack.Api.Rag;
 using NakedStack.Contracts.Agents;
@@ -9,8 +10,13 @@ namespace NakedStack.Api.Skills;
 public sealed class CreateFolderSkill : ILibrarySkill
 {
     private readonly RagService _rag;
+    private readonly FolderProfileService _folderProfiles;
 
-    public CreateFolderSkill(RagService rag) => _rag = rag;
+    public CreateFolderSkill(RagService rag, FolderProfileService folderProfiles)
+    {
+        _rag = rag;
+        _folderProfiles = folderProfiles;
+    }
 
     public SkillInfo Info => new()
     {
@@ -35,6 +41,7 @@ public sealed class CreateFolderSkill : ILibrarySkill
             Position = 0,
         }, ct);
         await _rag.IndexPageSafeAsync(folder.Id);
+        await _folderProfiles.MarkAncestorsStaleAsync(folder.Id, ct);
 
         var (tree, favorites) = await PagesRepository.GetTreeAndFavoritesAsync(ct);
         return new SkillResult

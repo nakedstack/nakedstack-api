@@ -1,3 +1,4 @@
+using NakedStack.Api.Agents;
 using NakedStack.Api.Data;
 using NakedStack.Api.Rag;
 using NakedStack.Contracts.Agents;
@@ -8,8 +9,13 @@ namespace NakedStack.Api.Skills;
 public sealed class UpdatePageSkill : ILibrarySkill
 {
     private readonly RagService _rag;
+    private readonly FolderProfileService _folderProfiles;
 
-    public UpdatePageSkill(RagService rag) => _rag = rag;
+    public UpdatePageSkill(RagService rag, FolderProfileService folderProfiles)
+    {
+        _rag = rag;
+        _folderProfiles = folderProfiles;
+    }
 
     public SkillInfo Info => new()
     {
@@ -25,6 +31,7 @@ public sealed class UpdatePageSkill : ILibrarySkill
 
         var blocks = await BlocksRepository.ApplyOpsAsync(context.PageId, context.BlockOps, ct);
         await _rag.IndexPageSafeAsync(context.PageId);
+        await _folderProfiles.MarkAncestorsStaleAsync(context.PageId, ct);
         return new SkillResult
         {
             Message = "Ho aggiornato la pagina.",

@@ -21,19 +21,22 @@ public sealed class ResumeAgent : IAgent
     private readonly CreatePageSkill _createPage;
     private readonly UpdatePageSkill _updatePage;
     private readonly PagePlacementDecider _placement;
+    private readonly PageTopicMatcher _pageMatcher;
 
     public ResumeAgent(
         LlmClient client,
         SearchLibrarySkill search,
         CreatePageSkill createPage,
         UpdatePageSkill updatePage,
-        PagePlacementDecider placement)
+        PagePlacementDecider placement,
+        PageTopicMatcher pageMatcher)
     {
         _client = client;
         _search = search;
         _createPage = createPage;
         _updatePage = updatePage;
         _placement = placement;
+        _pageMatcher = pageMatcher;
     }
 
     public AgentInfo Info => new()
@@ -214,34 +217,8 @@ public sealed class ResumeAgent : IAgent
         var search = await _search.ExecuteAsync(new SkillContext { Query = query, TopK = 5, Trace = context.Trace }, ct);
         context.Trace.AddSkill(_search.Info, $"{search.Chunks.Count} passaggi", searchSw.ElapsedMilliseconds);
 
-        foreach (var chunk in search.Chunks)
-        {
-            if (chunk.SourceType != "page" || string.IsNullOrWhiteSpace(chunk.PageId)) continue;
-            if ((chunk.RerankScore ?? 0) < 0.6 && chunk.Score < 0.55) continue;
-            var page = await PagesRepository.GetPageAsync(chunk.PageId, ct);
-            if (page is not null) return page;
-        }
-
-        return await FindPageByTitleAsync(memoryTitle, ct);
+        return await _pageMatcher.FindExistingPageAsync(memoryTitle, search.Chunks, null, ct);
     }
-
-    private static async Task<Page?> FindPageByTitleAsync(string title, CancellationToken ct)
-    {
-        var normalized = NormalizeTitle(title);
-        if (normalized.Length < 3) return null;
-        var pages = await PagesRepository.GetPagesAsync(ct);
-        foreach (var page in pages)
-        {
-            var candidate = NormalizeTitle(page.Title);
-            if (candidate.Length < 3) continue;
-            if (candidate == normalized || candidate.Contains(normalized) || normalized.Contains(candidate))
-                return page;
-        }
-        return null;
-    }
-
-    private static string NormalizeTitle(string title)
-        => new string(title.ToLowerInvariant().Where(char.IsLetterOrDigit).ToArray());
 
     private static string ExtractMemoryContent(string? sourceType, string content)
     {

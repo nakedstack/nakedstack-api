@@ -7,11 +7,13 @@ namespace NakedStack.Api.Agents;
 public sealed class PagePlacementDecider
 {
     private readonly JevClient _jev;
+    private readonly FolderProfileService _folderProfiles;
     private readonly ILogger<PagePlacementDecider> _logger;
 
-    public PagePlacementDecider(JevClient jev, ILogger<PagePlacementDecider> logger)
+    public PagePlacementDecider(JevClient jev, FolderProfileService folderProfiles, ILogger<PagePlacementDecider> logger)
     {
         _jev = jev;
+        _folderProfiles = folderProfiles;
         _logger = logger;
     }
 
@@ -25,14 +27,24 @@ public sealed class PagePlacementDecider
         {
             var criteria = new Dictionary<string, string>
             {
-                ["root"] = "la nuova voce e un argomento principale, senza una pagina genitore pertinente",
+                ["root"] = "la nuova voce e un argomento principale, senza una cartella o pagina genitore pertinente",
             };
             var byKey = new Dictionary<string, Page>();
             for (var i = 0; i < pages.Count; i++)
             {
                 var key = $"p{i}";
-                byKey[key] = pages[i];
-                criteria[key] = $"la nuova voce e un approfondimento o sottotema della pagina \"{pages[i].Title}\"";
+                var page = pages[i];
+                byKey[key] = page;
+                if (page.Kind == PageKinds.Folder)
+                {
+                    var profile = await _folderProfiles.GetProfileAsync(page.Id, ct);
+                    var profileText = FolderProfileService.BuildProfileText(profile);
+                    criteria[key] = $"la nuova voce e un approfondimento o sottotema della cartella \"{page.Title}\"{profileText}";
+                }
+                else
+                {
+                    criteria[key] = $"la nuova voce e un approfondimento o sottotema della pagina \"{page.Title}\"";
+                }
             }
 
             var (parentKey, _) = await _jev.ChoiceAsync(state, question, criteria, ct);

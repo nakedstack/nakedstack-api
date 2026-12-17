@@ -1,3 +1,4 @@
+using System.Text.Json;
 using NakedStack.Contracts;
 using NakedStack.Contracts.Pages;
 
@@ -6,7 +7,7 @@ namespace NakedStack.Api.Data;
 /// <summary>Query sulle pagine (albero, cestino, preferiti).</summary>
 public static class PagesRepository
 {
-    private const string Columns = "id, title, kind, parent_id, icon, cover, is_favorite, created_at, updated_at, deleted_at";
+    private const string Columns = "id, title, kind, parent_id, icon, cover, is_favorite, folder_profile, created_at, updated_at, deleted_at";
 
     private static readonly System.Globalization.CultureInfo Italian = new("it-IT");
 
@@ -22,6 +23,9 @@ public static class PagesRepository
             Icon = reader.NullableStr("icon"),
             Cover = reader.NullableStr("cover"),
             IsFavorite = reader.Bool("is_favorite"),
+            Profile = reader.NullableStr("folder_profile") is { } profileJson
+                ? JsonSerializer.Deserialize<FolderProfile>(profileJson, NakedStackJson.Options)
+                : null,
             CreatedAt = reader.TimestampMs("created_at"),
             UpdatedAt = reader.TimestampMs("updated_at"),
             DeletedAt = deletedAt,
@@ -55,7 +59,7 @@ public static class PagesRepository
         var map = pages.ToDictionary(p => p.Id, p => new PageTreeNode
         {
             Id = p.Id, Title = p.Title, Kind = p.Kind, ParentId = p.ParentId, Icon = p.Icon, Cover = p.Cover,
-            IsFavorite = p.IsFavorite, CreatedAt = p.CreatedAt, UpdatedAt = p.UpdatedAt, DeletedAt = p.DeletedAt,
+            IsFavorite = p.IsFavorite, Profile = p.Profile, CreatedAt = p.CreatedAt, UpdatedAt = p.UpdatedAt, DeletedAt = p.DeletedAt,
         });
 
         var roots = new List<PageTreeNode>();
@@ -145,6 +149,27 @@ public static class PagesRepository
         for (var i = 0; i < values.Count; i++) cmd.Parameters.AddWithValue(values[i] ?? DBNull.Value);
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         return await reader.ReadAsync(ct) ? ReadPage(reader) : null;
+    }
+
+    /// <summary>Salva il profilo di una cartella (sintesi, tag, temi, toni, riflessioni).</summary>
+    public static async Task UpdateFolderProfileAsync(string pageId, FolderProfile? profile, CancellationToken ct = default)
+    {
+        if (!Guid.TryParse(pageId, out var guid)) return;
+        await using var cmd = Db.DataSource.CreateCommand(
+            "UPDATE pages SET folder_profile = $1::jsonb, updated_at = now() WHERE id = $2 AND deleted_at IS NULL");
+        cmd.Parameters.AddWithValue(profile is null ? DBNull.Value : JsonSerializer.Serialize(profile, NakedStackJson.Options));
+        cmd.Parameters.AddWithValue(guid);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>Marca come non aggiornato il profilo di una cartella.</summary>
+    public static async Task ClearFolderProfileAsync(string pageId, CancellationToken ct = default)
+    {
+        if (!Guid.TryParse(pageId, out var guid)) return;
+        await using var cmd = Db.DataSource.CreateCommand(
+            "UPDATE pages SET folder_profile = NULL WHERE id = $1 AND deleted_at IS NULL");
+        cmd.Parameters.AddWithValue(guid);
+        await cmd.ExecuteNonQueryAsync(ct);
     }
 
     /// <summary>Soft-delete: marca la pagina e tutti i discendenti come eliminati.</summary>

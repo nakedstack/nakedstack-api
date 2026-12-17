@@ -1,3 +1,4 @@
+using NakedStack.Api.Agents;
 using NakedStack.Api.Data;
 using NakedStack.Api.Rag;
 using NakedStack.Contracts.Agents;
@@ -11,11 +12,13 @@ public sealed class CreatePageSkill : ILibrarySkill
 {
     private readonly RagService _rag;
     private readonly ReorganizeLibrarySkill _reorganize;
+    private readonly FolderProfileService _folderProfiles;
 
-    public CreatePageSkill(RagService rag, ReorganizeLibrarySkill reorganize)
+    public CreatePageSkill(RagService rag, ReorganizeLibrarySkill reorganize, FolderProfileService folderProfiles)
     {
         _rag = rag;
         _reorganize = reorganize;
+        _folderProfiles = folderProfiles;
     }
 
     public SkillInfo Info => new()
@@ -47,6 +50,8 @@ public sealed class CreatePageSkill : ILibrarySkill
             Language = context.Language,
             Trace = context.Trace,
         }, ct);
+
+        await _folderProfiles.MarkAncestorsStaleAsync(page.Id, ct);
 
         var tree = reorg.Tree;
         var favorites = reorg.Favorites;
