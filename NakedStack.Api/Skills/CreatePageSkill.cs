@@ -6,18 +6,23 @@ using NakedStack.Contracts.Pages;
 
 namespace NakedStack.Api.Skills;
 
-/// <summary>Skill per creare una nuova pagina con i blocchi generati dall'agente.</summary>
+/// <summary>Skill per creare una nuova pagina con i blocchi generati dall'agente e mantenere la biblioteca organizzata.</summary>
 public sealed class CreatePageSkill : ILibrarySkill
 {
     private readonly RagService _rag;
+    private readonly ReorganizeLibrarySkill _reorganize;
 
-    public CreatePageSkill(RagService rag) => _rag = rag;
+    public CreatePageSkill(RagService rag, ReorganizeLibrarySkill reorganize)
+    {
+        _rag = rag;
+        _reorganize = reorganize;
+    }
 
     public SkillInfo Info => new()
     {
         Id = "create_page",
         Name = "Crea pagina",
-        Description = "crea una nuova pagina con titolo, contenuto e posizione nell'albero",
+        Description = "crea una nuova pagina con titolo, contenuto e posizione nell'albero, mantenendo la biblioteca organizzata",
     };
 
     public async Task<SkillResult> ExecuteAsync(SkillContext context, CancellationToken ct)
@@ -36,10 +41,29 @@ public sealed class CreatePageSkill : ILibrarySkill
         await BlocksRepository.InsertDraftsAsync(page.Id, drafts, null, ct);
         await _rag.IndexPageSafeAsync(page.Id);
 
-        var (tree, favorites) = await PagesRepository.GetTreeAndFavoritesAsync(ct);
+        // Dopo la creazione verifica se la biblioteca va riorganizzata per temi.
+        var reorg = await _reorganize.ExecuteAsync(new SkillContext
+        {
+            Language = context.Language,
+            Trace = context.Trace,
+        }, ct);
+
+        var tree = reorg.Tree;
+        var favorites = reorg.Favorites;
+        if (tree is null || favorites is null)
+        {
+            (tree, favorites) = await PagesRepository.GetTreeAndFavoritesAsync(ct);
+        }
+
+        var message = $"Ho creato la pagina \"{page.Title}\".";
+        if (reorg.Success && reorg.Message.StartsWith("Ho riorganizzato", StringComparison.OrdinalIgnoreCase))
+        {
+            message += $" {reorg.Message}";
+        }
+
         return new SkillResult
         {
-            Message = $"Ho creato la pagina \"{page.Title}\".",
+            Message = message,
             PageId = page.Id,
             PageTitle = page.Title,
             PageKind = page.Kind,

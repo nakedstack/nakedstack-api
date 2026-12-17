@@ -14,6 +14,12 @@ public sealed class SkillContext
     /// <summary>Pagina esistente su cui operare.</summary>
     public string? PageId { get; init; }
 
+    /// <summary>Tipo di elemento da spostare: page, folder o graph.</summary>
+    public string? ItemKind { get; init; }
+
+    /// <summary>Id dell'elemento da spostare (pagina, cartella o grafico).</summary>
+    public string? ItemId { get; init; }
+
     /// <summary>Pagina o cartella genitore per una nuova pagina, cartella o grafico.</summary>
     public string? ParentId { get; init; }
 

@@ -183,6 +183,16 @@ public static class ConceptMapsRepository
         return await cmd.ExecuteNonQueryAsync(ct) > 0;
     }
 
+    /// <summary>Sposta un grafico in una pagina/cartella o in radice (parentPageId null).</summary>
+    public static async Task<bool> UpdateParentPageAsync(long conceptMapId, string? parentPageId, CancellationToken ct = default)
+    {
+        await using var cmd = Db.DataSource.CreateCommand(
+            "UPDATE concept_maps SET parent_page_id = $1 WHERE id = $2 AND deleted_at IS NULL");
+        cmd.Parameters.AddWithValue(Guid.TryParse(parentPageId, out var parentGuid) ? parentGuid : DBNull.Value);
+        cmd.Parameters.AddWithValue(conceptMapId);
+        return await cmd.ExecuteNonQueryAsync(ct) > 0;
+    }
+
     public static async Task<bool> UpdateTopicAsync(long id, string topic, CancellationToken ct = default)
     {
         var map = await GetByIdAsync(id, ct);

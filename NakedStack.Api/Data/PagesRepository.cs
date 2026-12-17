@@ -218,6 +218,23 @@ public static class PagesRepository
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
+    /// <summary>True se candidateId e la pagina stessa o un suo discendente.</summary>
+    public static async Task<bool> IsInSubtreeAsync(string rootId, string candidateId, CancellationToken ct = default)
+    {
+        if (!Guid.TryParse(rootId, out var rootGuid) || !Guid.TryParse(candidateId, out var candidateGuid)) return false;
+        await using var cmd = Db.DataSource.CreateCommand("""
+            WITH RECURSIVE subtree AS (
+              SELECT id FROM pages WHERE id = $1
+              UNION ALL
+              SELECT p.id FROM pages p JOIN subtree s ON p.parent_id = s.id
+            )
+            SELECT 1 FROM subtree WHERE id = $2 LIMIT 1
+            """);
+        cmd.Parameters.AddWithValue(rootGuid);
+        cmd.Parameters.AddWithValue(candidateGuid);
+        return await cmd.ExecuteScalarAsync(ct) is not null;
+    }
+
     /// <summary>Id della pagina e di tutti i suoi discendenti.</summary>
     public static async Task<List<string>> GetSubtreeIdsAsync(string id, CancellationToken ct = default)
     {

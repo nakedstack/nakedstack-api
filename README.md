@@ -34,18 +34,18 @@ nakedstack e una biblioteca di conoscenza che cresce nel tempo. Il backend deve:
 
 ### Agenti (`NakedStack.Api/Agents/`)
 
-| Agente        | Classe               | Ruolo                           | Skill                           |
-| ------------- | -------------------- | ------------------------------- | ------------------------------- |
-| Bibliotecario | `LibrarianAgent`     | Accoglienza e orientamento      | nessuna                         |
-| Chiarimenti   | `ClarificationAgent` | Domande di chiarimento          | `ask_clarification`             |
-| Tutor         | `TutorAgent`         | Spiegazioni sulla pagina        | `search_library`                |
-| Scrittore     | `WriterAgent`        | Contenuti della pagina          | `create_page`, `update_page`    |
-| Archivista    | `OrganizerAgent`     | Cartelle e organizzazione       | `create_folder`                 |
-| Ricercatore   | `ResearcherAgent`    | Ricerca nella biblioteca        | `search_library`, `create_page` |
-| Ripresa       | `ResumeAgent`        | Ripresa argomenti dalla memoria | `search_library`, `create_page` |
-| Cartografo    | `CartographerAgent`  | Mappe concettuali               | `create_graph`, `update_graph`  |
-| Memoria       | `MemoryAgent`        | Archiviazione informazioni      | `store_information`             |
-| Moderatore    | `GuardianAgent`      | Tono e rispetto                 | nessuna                         |
+| Agente        | Classe               | Ruolo                           | Skill                                              |
+| ------------- | -------------------- | ------------------------------- | -------------------------------------------------- |
+| Bibliotecario | `LibrarianAgent`     | Accoglienza e orientamento      | nessuna                                            |
+| Chiarimenti   | `ClarificationAgent` | Domande di chiarimento          | `ask_clarification`                                |
+| Tutor         | `TutorAgent`         | Spiegazioni sulla pagina        | `search_library`                                   |
+| Scrittore     | `WriterAgent`        | Contenuti della pagina          | `create_page`, `update_page`                       |
+| Archivista    | `OrganizerAgent`     | Cartelle e organizzazione       | `create_folder`, `move_item`, `reorganize_library` |
+| Ricercatore   | `ResearcherAgent`    | Ricerca nella biblioteca        | `search_library`, `create_page`                    |
+| Ripresa       | `ResumeAgent`        | Ripresa argomenti dalla memoria | `search_library`, `create_page`                    |
+| Cartografo    | `CartographerAgent`  | Mappe concettuali               | `create_graph`, `update_graph`                     |
+| Memoria       | `MemoryAgent`        | Archiviazione informazioni      | `store_information`                                |
+| Moderatore    | `GuardianAgent`      | Tono e rispetto                 | nessuna                                            |
 
 Altri componenti:
 
@@ -63,16 +63,18 @@ Altri componenti:
 
 ### Skill (`NakedStack.Api/Skills/`)
 
-| Skill               | Classe                  | Descrizione                                                            |
-| ------------------- | ----------------------- | ---------------------------------------------------------------------- |
-| `search_library`    | `SearchLibrarySkill`    | Cerca nella memoria vettoriale i passaggi piu pertinenti.              |
-| `create_page`       | `CreatePageSkill`       | Crea una nuova pagina con titolo, contenuto e posizione nell'albero.   |
-| `create_folder`     | `CreateFolderSkill`     | Crea una nuova cartella per organizzare pagine e grafici.              |
-| `update_page`       | `UpdatePageSkill`       | Aggiunge, modifica o riscrive i blocchi di una pagina esistente.       |
-| `create_graph`      | `CreateGraphSkill`      | Genera una nuova mappa concettuale e la colloca nella pagina indicata. |
-| `update_graph`      | `UpdateGraphSkill`      | Aggiunge concetti o relazioni a una mappa concettuale esistente.       |
-| `ask_clarification` | `ClarificationSkill`    | Formula una domanda all'utente con opzioni di risposta.                |
-| `store_information` | `StoreInformationSkill` | Salva nella memoria vettoriale l'informazione fornita dall'utente.     |
+| Skill                | Classe                   | Descrizione                                                                                                          |
+| -------------------- | ------------------------ | -------------------------------------------------------------------------------------------------------------------- |
+| `search_library`     | `SearchLibrarySkill`     | Cerca nella memoria vettoriale i passaggi piu pertinenti.                                                            |
+| `create_page`        | `CreatePageSkill`        | Crea una nuova pagina con titolo, contenuto e posizione nell'albero, poi verifica l'organizzazione della biblioteca. |
+| `create_folder`      | `CreateFolderSkill`      | Crea una nuova cartella per organizzare pagine e grafici.                                                            |
+| `move_item`          | `MoveItemSkill`          | Sposta una pagina, una cartella o un grafico in un'altra cartella o in radice.                                       |
+| `reorganize_library` | `ReorganizeLibrarySkill` | Analizza la struttura e sposta pagine, cartelle e grafici in cartelle coerenti con i temi.                           |
+| `update_page`        | `UpdatePageSkill`        | Aggiunge, modifica o riscrive i blocchi di una pagina esistente.                                                     |
+| `create_graph`       | `CreateGraphSkill`       | Genera una nuova mappa concettuale e la colloca nella pagina indicata.                                               |
+| `update_graph`       | `UpdateGraphSkill`       | Aggiunge concetti o relazioni a una mappa concettuale esistente.                                                     |
+| `ask_clarification`  | `ClarificationSkill`     | Formula una domanda all'utente con opzioni di risposta.                                                              |
+| `store_information`  | `StoreInformationSkill`  | Salva nella memoria vettoriale l'informazione fornita dall'utente.                                                   |
 
 ## Flusso di una richiesta
 
@@ -89,6 +91,15 @@ Altri componenti:
    - altrimenti scelta JEV tra Tutor, Scrittore, Archivista, Ricercatore, Cartografo, Ripresa.
 5. L'agente esegue le proprie skill e restituisce `AgentResult`.
 6. `AskService` costruisce `AskResponse` con risposta, blocchi renderizzati, fonti, domanda, pagina collegata, esito skill e traccia attivita.
+
+## Organizzazione della biblioteca
+
+- `CreatePageSkill` esegue `ReorganizeLibrarySkill` dopo ogni creazione di pagina.
+- `ReorganizeLibrarySkill` usa JEV per decidere se la biblioteca ha bisogno di riorganizzazione.
+- Se serve, il modello propone un piano con nuove cartelle e spostamenti; le skill creano le cartelle e spostano pagine, cartelle e grafici.
+- Le cartelle esistenti vengono riusate se il nome e coerente con il tema; altrimenti vengono create nuove cartelle.
+- `MoveItemSkill` valida l'esistenza di elemento e destinazione e impedisce cicli (cartella dentro se stessa o un suo discendente).
+- `OrganizerAgent` sceglie con JEV tra `create_folder`, `move_item` e `reorganize_library`.
 
 ## Chiarimenti con opzioni
 

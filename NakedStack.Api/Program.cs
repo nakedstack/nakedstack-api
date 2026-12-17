@@ -37,6 +37,8 @@ builder.Services.AddTransient<ConceptMapGenerator>();
 builder.Services.AddTransient<SearchLibrarySkill>();
 builder.Services.AddTransient<CreatePageSkill>();
 builder.Services.AddTransient<CreateFolderSkill>();
+builder.Services.AddTransient<MoveItemSkill>();
+builder.Services.AddTransient<ReorganizeLibrarySkill>();
 builder.Services.AddTransient<UpdatePageSkill>();
 builder.Services.AddTransient<CreateGraphSkill>();
 builder.Services.AddTransient<UpdateGraphSkill>();
