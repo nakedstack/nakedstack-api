@@ -19,7 +19,9 @@ public static class BlockPrompts
           "reply": "<stringa: messaggio all'utente in linguaggio naturale>",
           "blockOps": [
             {
-              "type": "append" | "replace_all",
+              "type": "append" | "insert_after" | "update_block" | "replace_all",
+              "afterId": "<solo per insert_after: alias del blocco esistente dopo cui inserire, es. b3>",
+              "blockId": "<solo per update_block: alias del blocco esistente da modificare, es. b2>",
               "blocks": [
                 {
                   "type": "<blockType>",
@@ -37,9 +39,13 @@ public static class BlockPrompts
 
         Tipi di blocco disponibili: paragraph, heading_1, heading_2, heading_3, bulleted_list_item, numbered_list_item, quote, code, divider, callout, toggle, image.
 
+        Ogni blocco esistente nel CONTENUTO ATTUALE ha un alias tra parentesi quadre, es. [b2]: usalo in afterId e blockId.
+
         Regole per blockOps:
-        - Per action "generate" o "append": usa type "append" — aggiungi i blocchi in fondo.
-        - Per action "rewrite": usa type "replace_all" — sostituisce tutto il contenuto.
+        - "update_block": modifica un blocco esistente. In blockId metti l'alias del blocco; in blocks metti UN solo blocco con lo stesso tipo e il TESTO COMPLETO aggiornato (non solo la parte nuova). Usalo quando l'aggiunta va inserita dentro un blocco esistente: una frase o un periodo in piu dentro un paragrafo, una voce in piu in un elenco, una precisazione in un callout.
+        - "insert_after": inserisce nuovi blocchi subito dopo il blocco indicato in afterId. Usalo quando l'aggiunta e un nuovo paragrafo, una nuova sezione o un nuovo elemento che sta bene in un punto preciso della pagina, non in fondo.
+        - "append": aggiunge i blocchi in fondo alla pagina. Usalo solo se il contenuto appartiene alla fine della pagina.
+        - "replace_all": sostituisce tutto il contenuto della pagina (solo per riscrittura).
         - Per action "chat": blockOps deve essere un array vuoto [].
         - rich_text è un array di span: [{ "text": "...", "annotations": {} }]
         - Per enfasi usa: { "text": "...", "annotations": { "bold": true } }
@@ -50,15 +56,19 @@ public static class BlockPrompts
         - Non usare emoji in reply. Non usare markdown in reply (è testo semplice).
         """;
 
-    /// <summary>Converte i blocchi esistenti in testo leggibile per il prompt.</summary>
+    /// <summary>Alias stabile di un blocco per il prompt: b1, b2, ... in ordine di posizione.</summary>
+    public static string AliasOf(int index) => $"b{index + 1}";
+
+    /// <summary>Converte i blocchi esistenti in testo leggibile per il prompt, con alias per riferirli nelle operazioni.</summary>
     public static string SerializeBlocksForAi(IEnumerable<Block> blocks)
     {
         var ordered = blocks.OrderBy(b => b.Position).ToList();
         if (ordered.Count == 0) return "(pagina vuota — nessun blocco presente)";
 
         var sb = new StringBuilder();
-        foreach (var block in ordered)
+        for (var i = 0; i < ordered.Count; i++)
         {
+            var block = ordered[i];
             var text = string.Concat(block.Content.RichText?.Select(s => s.Text) ?? Enumerable.Empty<string>());
             var prefix = block.Type switch
             {
@@ -77,7 +87,7 @@ public static class BlockPrompts
                 _ => string.Empty,
             };
             var suffix = block.Type == BlockTypes.Code ? "\n```" : string.Empty;
-            sb.AppendLine($"[{block.Type}] {prefix}{text}{suffix}".Trim());
+            sb.AppendLine($"[{AliasOf(i)}] [{block.Type}] {prefix}{text}{suffix}".Trim());
         }
         return sb.ToString().TrimEnd();
     }
@@ -133,11 +143,14 @@ public static class BlockPrompts
             CONTENUTO ATTUALE:
             {SerializeBlocksForAi(blocks)}
 
-            L'utente vuole aggiungere nuove informazioni basate sulla sua richiesta.
-            Analizza il contenuto esistente per evitare duplicati.
+            L'utente vuole aggiungere nuove informazioni alla pagina, basate sulla sua richiesta.
+            Analizza il contenuto esistente per evitare duplicati e scegli il punto giusto in cui integrare l'aggiunta.
+            L'aggiunta NON deve finire sempre in fondo: scegli l'operazione in base a dove il contenuto sta meglio.
+            - Se l'informazione completa o precisa un blocco esistente (un periodo in piu dentro un paragrafo, una voce in piu in un elenco, una precisazione in un callout), usa "update_block" con il testo completo del blocco aggiornato.
+            - Se l'informazione e un nuovo paragrafo, una nuova sezione o un nuovo elemento che appartiene a un punto preciso della pagina, usa "insert_after" con l'alias del blocco che deve precederlo.
+            - Usa "append" solo se il contenuto appartiene davvero alla fine della pagina.
             Crea blocchi coerenti con lo stile esistente.
             {JsonSchemaDescription}
-            Usa type "append" nei blockOps.
             """;
 
     public static string BuildRewritePrompt(string language, string detailLevel, string pageTitle, IEnumerable<Block> blocks)
@@ -283,5 +296,64 @@ public static class BlockPrompts
         {
             return new AiPageResponse { Reply = raw, BlockOps = new List<AiBlockOp>(), HasBlockChanges = false };
         }
+    }
+
+    /// <summary>
+    /// Traduce gli alias usati dal modello (b1, b2, ...) negli id reali dei blocchi esistenti.
+    /// Le operazioni che riferiscono un blocco inesistente vengono scartate; insert_after senza
+    /// riferimento valido diventa append.
+    /// </summary>
+    public static void ResolveAliases(List<AiBlockOp> ops, IReadOnlyList<Block> existingBlocks)
+    {
+        var ordered = existingBlocks.OrderBy(b => b.Position).ToList();
+        var byAlias = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < ordered.Count; i++) byAlias[AliasOf(i)] = ordered[i].Id;
+
+        var valid = new List<AiBlockOp>();
+        foreach (var op in ops)
+        {
+            if (op.Blocks is null || op.Blocks.Count == 0) continue;
+
+            if (op.Type == AiBlockOpTypes.UpdateBlock)
+            {
+                if (op.BlockId is not null && byAlias.TryGetValue(op.BlockId.Trim(), out var targetId))
+                {
+                    op.BlockId = targetId;
+                    op.Blocks = new List<BlockDraft> { op.Blocks[0] };
+                    valid.Add(op);
+                }
+                continue;
+            }
+
+            if (op.Type == AiBlockOpTypes.InsertAfter)
+            {
+                if (op.AfterId is not null && byAlias.TryGetValue(op.AfterId.Trim(), out var afterId))
+                {
+                    op.AfterId = afterId;
+                }
+                else
+                {
+                    // Riferimento assente o non valido: il contenuto va comunque inserito, in fondo.
+                    op.Type = AiBlockOpTypes.Append;
+                    op.AfterId = null;
+                }
+                valid.Add(op);
+                continue;
+            }
+
+            if (op.Type == AiBlockOpTypes.ReplaceAll)
+            {
+                valid.Add(op);
+                continue;
+            }
+
+            // append (o tipo sconosciuto): in fondo alla pagina.
+            op.Type = AiBlockOpTypes.Append;
+            op.AfterId = null;
+            valid.Add(op);
+        }
+
+        ops.Clear();
+        ops.AddRange(valid);
     }
 }

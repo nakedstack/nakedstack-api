@@ -167,7 +167,7 @@ public static class BlocksRepository
         {
             var existing = await GetBlocksAsync(pageId, ct);
             var after = afterId is null ? null : existing.FirstOrDefault(b => b.Id == afterId);
-            var start = after is not null ? after.Position + 1 : existing.Count;
+            var start = after is not null ? after.Position + 1 : (existing.Count == 0 ? 0 : existing.Max(b => b.Position) + 1);
 
             // Sposta in basso i blocchi successivi per fare spazio.
             await using (var shift = new Npgsql.NpgsqlCommand(
@@ -206,7 +206,7 @@ public static class BlocksRepository
     }
 
     /// <summary>Se la bozza ha solo testo semplice, lo converte in rich_text.</summary>
-    private static BlockContent NormalizeDraft(BlockDraft draft)
+    public static BlockContent NormalizeDraft(BlockDraft draft)
     {
         var content = draft.Content ?? new BlockContent();
         if (content.RichText is null && !string.IsNullOrEmpty(draft.Text))
@@ -214,6 +214,64 @@ public static class BlocksRepository
             content.RichText = new List<RichTextSpan> { new() { Text = draft.Text, Annotations = new RichTextAnnotations() } };
         }
         return content;
+    }
+
+    /// <summary>Unisce il contenuto proposto con quello esistente: il testo viene sostituito, i metadati non forniti restano.</summary>
+    public static BlockContent MergeContent(BlockContent existing, BlockContent draft)
+    {
+        return new BlockContent
+        {
+            RichText = draft.RichText ?? existing.RichText,
+            Language = draft.Language ?? existing.Language,
+            Url = draft.Url ?? existing.Url,
+            Caption = draft.Caption ?? existing.Caption,
+            Icon = draft.Icon ?? existing.Icon,
+            PageId = draft.PageId ?? existing.PageId,
+            Expanded = draft.Expanded ?? existing.Expanded,
+        };
+    }
+
+    /// <summary>Sostituisce il contenuto di un blocco esistente con la bozza proposta dall'AI, mantenendo tipo e metadati non testuali.</summary>
+    public static async Task UpdateDraftAsync(string pageId, AiBlockOp op, CancellationToken ct = default)
+    {
+        if (!Guid.TryParse(pageId, out var pageGuid) || !Guid.TryParse(op.BlockId, out var blockGuid)) return;
+        var draft = op.Blocks?.FirstOrDefault();
+        if (draft is null) return;
+
+        await using var connection = await Db.DataSource.OpenConnectionAsync(ct);
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+        try
+        {
+            BlockContent existing;
+            await using (var read = new Npgsql.NpgsqlCommand("SELECT content FROM blocks WHERE id = $1 AND page_id = $2", connection, transaction))
+            {
+                read.Parameters.AddWithValue(blockGuid);
+                read.Parameters.AddWithValue(pageGuid);
+                var raw = await read.ExecuteScalarAsync(ct) as string;
+                if (raw is null)
+                {
+                    await transaction.RollbackAsync(ct);
+                    return;
+                }
+                existing = JsonSerializer.Deserialize<BlockContent>(raw, NakedStackJson.Options) ?? new BlockContent();
+            }
+
+            var merged = MergeContent(existing, NormalizeDraft(draft));
+            await using (var update = new Npgsql.NpgsqlCommand(
+                "UPDATE blocks SET content = $1::jsonb, updated_at = now() WHERE id = $2 AND page_id = $3", connection, transaction))
+            {
+                update.Parameters.AddWithValue(JsonSerializer.Serialize(merged, NakedStackJson.Options));
+                update.Parameters.AddWithValue(blockGuid);
+                update.Parameters.AddWithValue(pageGuid);
+                await update.ExecuteNonQueryAsync(ct);
+            }
+            await transaction.CommitAsync(ct);
+        }
+        catch
+        {
+            await transaction.RollbackAsync(ct);
+            throw;
+        }
     }
 
     /// <summary>Sostituisce tutti i blocchi della pagina con le bozze fornite, in transazione.</summary>
@@ -259,6 +317,11 @@ public static class BlocksRepository
     {
         foreach (var op in ops)
         {
+            if (op.Type == AiBlockOpTypes.UpdateBlock)
+            {
+                await UpdateDraftAsync(pageId, op, ct);
+                continue;
+            }
             if (op.Blocks is null || op.Blocks.Count == 0) continue;
             if (op.Type == AiBlockOpTypes.ReplaceAll)
             {
