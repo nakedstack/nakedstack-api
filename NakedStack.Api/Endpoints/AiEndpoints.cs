@@ -16,31 +16,22 @@ public static class AiEndpoints
 {
     public static void MapAiEndpoints(this WebApplication app)
     {
-        // Pannello AI della pagina. Con action "auto" JEV decide l'azione (chat, generate, append, rewrite).
-        app.MapPost("/api/pages/{id}/ai", async (string id, PageAiRequest body, LlmClient client, JevClient jev, RagService rag, CancellationToken ct) =>
+        // Pannello AI della pagina. JEV decide l'operazione: chat, append, rewrite o generate (nuova pagina).
+        app.MapPost("/api/pages/{id}/ai", async (string id, PageAiRequest body, LlmClient client, PageAiDecider decider, RagService rag, CancellationToken ct) =>
         {
             if (string.IsNullOrWhiteSpace(body.Message)) return ApiResults.BadRequest("message is required");
 
             var page = await PagesRepository.GetPageAsync(id, ct);
+            if (page is null) return ApiResults.NotFound("Page not found");
             var blocks = await BlocksRepository.GetBlocksAsync(id, ct);
-            var action = body.Action;
-            string? decidedAction = null;
 
-            if (action == AiActions.Auto)
-            {
-                var state = $"Titolo pagina: {page?.Title ?? string.Empty}\n\nContenuto attuale:\n{BlockPrompts.SerializeBlocksForAi(blocks)}\n\nRichiesta utente: {body.Message}";
-                var (choice, _) = await jev.ChoiceAsync(state, "Quale azione e piu adatta per soddisfare la richiesta dell'utente?", new Dictionary<string, string>
-                {
-                    ["chat"] = "l'utente fa una domanda o chiede una spiegazione, senza voler modificare la pagina",
-                    ["generate"] = "l'utente vuole generare nuovo contenuto da aggiungere alla pagina",
-                    ["append"] = "l'utente vuole aggiungere informazioni specifiche alla pagina",
-                    ["rewrite"] = "l'utente vuole riscrivere o riorganizzare tutto il contenuto della pagina",
-                }, ct);
-                action = choice is "chat" or "generate" or "append" or "rewrite" ? choice : AiActions.Chat;
-                decidedAction = action;
-            }
+            // JEV decide sempre l'operazione (la UI non espone piu la scelta manuale).
+            var decision = await decider.DecideAsync(page, blocks, body.Message, ct);
+            var action = decision.Action;
 
-            var systemPrompt = BlockPrompts.BuildPrompt(action, body.Language, body.DetailLevel, page?.Title ?? string.Empty, blocks);
+            var systemPrompt = action == AiActions.Generate
+                ? BlockPrompts.BuildNewPagePrompt(body.Language, body.DetailLevel, page.Title, blocks, decision.ParentPageTitle)
+                : BlockPrompts.BuildPrompt(action, body.Language, body.DetailLevel, page.Title, blocks);
 
             // RAG: recupera dalla memoria vettoriale i passaggi pertinenti alla richiesta.
             var (_, ragContext) = await rag.RetrieveContextAsync(body.Message, 5, ct);
@@ -61,12 +52,18 @@ public static class AiEndpoints
             }, ct);
 
             var response = BlockPrompts.ParseResponse(raw);
-            response.Preview = BuildPreview(response.BlockOps);
-            response.DecidedAction = decidedAction;
+            response.DecidedAction = action;
+            response.Decision = decision;
+            if (action == AiActions.Generate)
+            {
+                response.PageTitle = string.IsNullOrWhiteSpace(response.PageTitle) ? page.Title : response.PageTitle!.Trim();
+            }
+            response.Preview = BuildPreview(response.BlockOps, action, decision, response.PageTitle);
             return Results.Ok(response);
         });
 
-        // Applica le operazioni proposte dall'AI e restituisce lo stato aggiornato della pagina.
+        // Applica le operazioni proposte dall'AI. Se la decisione prevede una nuova pagina, la crea
+        // (sotto la pagina genitore scelta da JEV) e vi inserisce i blocchi.
         app.MapPost("/api/pages/{id}/ai/apply", async (string id, ApplyAiOpsRequest body, RagService rag, CancellationToken ct) =>
         {
             if (string.IsNullOrWhiteSpace(id) || !Guid.TryParse(id, out _))
@@ -74,9 +71,34 @@ public static class AiEndpoints
             if (body.BlockOps is null || body.BlockOps.Count == 0)
                 return ApiResults.BadRequest("block_ops are required");
 
-            var all = await BlocksRepository.ApplyOpsAsync(id, body.BlockOps, ct);
-            await rag.IndexPageSafeAsync(id);
-            return Results.Ok(new BlocksResponse { Blocks = all, IsEmpty = BlocksRepository.IsEmptyPage(all) });
+            var targetPageId = id;
+            var pageCreated = false;
+
+            if (body.Decision?.Action == AiActions.Generate)
+            {
+                var title = string.IsNullOrWhiteSpace(body.Decision.NewPageTitle) ? "Nuova pagina" : body.Decision.NewPageTitle!.Trim();
+                var created = await PagesRepository.CreatePageAsync(new CreatePageRequest
+                {
+                    Title = title,
+                    ParentId = body.Decision.ParentPageId,
+                }, ct);
+                targetPageId = created.Id;
+                pageCreated = true;
+            }
+
+            var all = await BlocksRepository.ApplyOpsAsync(targetPageId, body.BlockOps, ct);
+            await rag.IndexPageSafeAsync(targetPageId);
+
+            var (tree, favorites) = await PagesRepository.GetTreeAndFavoritesAsync(ct);
+            return Results.Ok(new ApplyAiResponse
+            {
+                Blocks = all,
+                IsEmpty = BlocksRepository.IsEmptyPage(all),
+                PageId = targetPageId,
+                PageCreated = pageCreated,
+                Tree = tree,
+                Favorites = favorites,
+            });
         });
 
         // Rielaborazione inline del testo selezionato: restituisce il solo testo rielaborato.
@@ -326,8 +348,8 @@ public static class AiEndpoints
         });
     }
 
-    /// <summary>Anteprima pronta alla UI delle operazioni proposte dall'AI.</summary>
-    private static AiPreview? BuildPreview(List<AiBlockOp> ops)
+    /// <summary>Anteprima pronta alla UI delle operazioni proposte dall'AI, con la collocazione dei blocchi.</summary>
+    private static AiPreview? BuildPreview(List<AiBlockOp> ops, string action, AiDecision decision, string? pageTitle)
     {
         var allBlocks = ops.SelectMany(op => op.Blocks).ToList();
         if (allBlocks.Count == 0) return null;
@@ -338,14 +360,22 @@ public static class AiEndpoints
                 ? "Aggiunge 1 blocco"
                 : $"Aggiunge {allBlocks.Count} blocchi";
 
+        var placement = action switch
+        {
+            AiActions.Generate => string.IsNullOrWhiteSpace(decision.ParentPageTitle)
+                ? $"Nuova pagina \"{pageTitle}\" (argomento principale)"
+                : $"Nuova pagina \"{pageTitle}\" sotto \"{decision.ParentPageTitle}\"",
+            AiActions.Rewrite => "Sostituisce il contenuto della pagina corrente",
+            _ => "In fondo alla pagina corrente",
+        };
+
         return new AiPreview
         {
+            Action = action,
+            Title = action == AiActions.Generate ? pageTitle : null,
             Label = label,
-            Items = allBlocks.Select(b => new AiPreviewItem
-            {
-                Type = b.Type.Replace('_', ' '),
-                Text = b.Text.Length > 120 ? b.Text[..120] + "…" : b.Text,
-            }).ToList(),
+            Placement = placement,
+            Blocks = allBlocks,
         };
     }
 }

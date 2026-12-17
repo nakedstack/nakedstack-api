@@ -155,6 +155,38 @@ public static class BlockPrompts
             Usa type "replace_all" nei blockOps.
             """;
 
+    /// <summary>Prompt per generare una nuova pagina dedicata a un argomento: titolo + blocchi.</summary>
+    public static string BuildNewPagePrompt(string language, string detailLevel, string currentPageTitle, IEnumerable<Block> currentBlocks, string? parentTitle)
+    {
+        var parentLine = string.IsNullOrWhiteSpace(parentTitle)
+            ? "La nuova pagina sara un argomento principale (radice)."
+            : $"La nuova pagina sara una sottopagina di \"{parentTitle}\".";
+        return $$"""
+            {{BaseInstructions(language, detailLevel)}}
+
+            PAGINA CORRENTE: "{{currentPageTitle}}"
+            CONTENUTO DELLA PAGINA CORRENTE (solo per capire il contesto, NON copiarlo):
+            {{SerializeBlocksForAi(currentBlocks)}}
+
+            L'utente chiede un argomento nuovo: genera una NUOVA PAGINA dedicata.
+            {{parentLine}}
+            Restituisci un JSON con questa struttura:
+            {
+              "reply": "<messaggio breve all'utente>",
+              "pageTitle": "<titolo breve della nuova pagina, max 6 parole>",
+              "blockOps": [
+                { "type": "append", "blocks": [ { "type": "<blockType>", "content": { "rich_text": [{ "text": "<testo>", "annotations": {} }] } } ] }
+              ]
+            }
+            Regole:
+            - pageTitle: titolo chiaro e conciso dell'argomento, senza virgolette ne markup.
+            - Non ripetere il titolo della pagina come heading_1: il titolo e gia mostrato in cima alla pagina. Inizia con un paragrafo introduttivo o direttamente con heading_2 per le sezioni.
+            - Crea blocchi ben strutturati: heading_2/3 per le sezioni, paragraph per il testo, bulleted_list_item per elenchi, code per snippet, callout per note importanti.
+            - Usa type "append" nei blockOps.
+            - Non usare emoji. Non usare markdown nella reply.
+            """;
+    }
+
     public static string BuildRewriteSelectionPrompt(string language, string detailLevel, string pageTitle)
         => $$"""
             {{BaseInstructions(language, detailLevel)}}
@@ -202,6 +234,23 @@ public static class BlockPrompts
         return bare.Success ? bare.Value : raw;
     }
 
+    /// <summary>Rimuove i marcatori markdown iniziali (##, -, 1., &gt;, ```) dal testo di un blocco.</summary>
+    private static string StripLeadingMarkdown(string blockType, string text)
+    {
+        if (string.IsNullOrEmpty(text)) return text;
+        var trimmed = text.TrimStart();
+        var stripped = blockType switch
+        {
+            BlockTypes.Heading1 or BlockTypes.Heading2 or BlockTypes.Heading3 => Regex.Replace(trimmed, @"^#{1,6}\s+", string.Empty),
+            BlockTypes.BulletedListItem => Regex.Replace(trimmed, @"^[-*•]\s+", string.Empty),
+            BlockTypes.NumberedListItem => Regex.Replace(trimmed, @"^\d+[.)]\s+", string.Empty),
+            BlockTypes.Quote => Regex.Replace(trimmed, @"^>\s?", string.Empty),
+            BlockTypes.Code => Regex.Replace(trimmed, @"^```[a-zA-Z0-9_+-]*\s*\n?", string.Empty),
+            _ => trimmed,
+        };
+        return stripped;
+    }
+
     public static AiPageResponse ParseResponse(string raw)
     {
         try
@@ -218,6 +267,13 @@ public static class BlockPrompts
                 {
                     draft.Content ??= new BlockContent();
                     draft.Text = string.Concat(draft.Content.RichText?.Select(s => s.Text) ?? Enumerable.Empty<string>());
+                    // Il modello a volte antepone i marcatori markdown al testo: vanno rimossi,
+                    // perche il tipo di blocco (heading, lista, codice) li rende gia da se.
+                    draft.Text = StripLeadingMarkdown(draft.Type, draft.Text);
+                    if (draft.Content.RichText is not null && draft.Content.RichText.Count > 0)
+                    {
+                        draft.Content.RichText[0].Text = StripLeadingMarkdown(draft.Type, draft.Content.RichText[0].Text);
+                    }
                 }
             }
             parsed.HasBlockChanges = parsed.BlockOps.Count > 0 && parsed.BlockOps.Any(op => op.Blocks.Count > 0);

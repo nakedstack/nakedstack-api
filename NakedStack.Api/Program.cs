@@ -22,6 +22,7 @@ builder.Services.AddHttpClient<LlmClient>();
 builder.Services.AddHttpClient<EmbeddingsClient>();
 builder.Services.AddHttpClient<JevClient>();
 builder.Services.AddSingleton<RagService>();
+builder.Services.AddSingleton<PageAiDecider>();
 
 var allowedOrigins = (builder.Configuration["CORS_ORIGINS"] ?? "http://localhost:3000")
     .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
