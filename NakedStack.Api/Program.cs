@@ -31,7 +31,7 @@ builder.Services.AddSingleton<RagService>();
 // Agenti e skill della biblioteca: aggiungere un agente significa registrare un nuovo IAgent.
 builder.Services.AddTransient<PagePlacementDecider>();
 builder.Services.AddTransient<PageTopicMatcher>();
-builder.Services.AddTransient<FolderProfileService>();
+builder.Services.AddTransient<ContentProfileService>();
 builder.Services.AddTransient<DetailLevelDecider>();
 builder.Services.AddTransient<MessageIntentDecider>();
 builder.Services.AddTransient<PageAiDecider>();

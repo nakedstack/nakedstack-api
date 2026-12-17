@@ -13,7 +13,7 @@ public static class BlocksEndpoints
     {
         var blocks = app.MapGroup("/api/blocks");
 
-        blocks.MapPost("/", async (CreateBlockRequest body, RagService rag, FolderProfileService folderProfiles, CancellationToken ct) =>
+        blocks.MapPost("/", async (CreateBlockRequest body, RagService rag, ContentProfileService ContentProfiles, CancellationToken ct) =>
         {
             if (string.IsNullOrWhiteSpace(body.PageId) || string.IsNullOrWhiteSpace(body.Type))
                 return ApiResults.BadRequest("page_id and type are required");
@@ -29,19 +29,19 @@ public static class BlocksEndpoints
                 var inserted = created.FirstOrDefault();
                 if (inserted is null) return ApiResults.Error("Block insert failed");
                 await rag.IndexPageSafeAsync(body.PageId);
-                await folderProfiles.MarkAncestorsStaleAsync(body.PageId, ct);
+                await ContentProfiles.MarkAncestorsStaleAsync(body.PageId, ct);
                 return Results.Json(new CreateBlockResponse { Block = inserted, Blocks = all, IsEmpty = BlocksRepository.IsEmptyPage(all) }, statusCode: 201);
             }
 
             var block = await BlocksRepository.CreateBlockAsync(body, ct);
             var blocks = await BlocksRepository.GetBlocksAsync(body.PageId, ct);
             await rag.IndexPageSafeAsync(body.PageId);
-            await folderProfiles.MarkAncestorsStaleAsync(body.PageId, ct);
+            await ContentProfiles.MarkAncestorsStaleAsync(body.PageId, ct);
             return Results.Json(new CreateBlockResponse { Block = block, Blocks = blocks, IsEmpty = BlocksRepository.IsEmptyPage(blocks) }, statusCode: 201);
         });
 
         // Inserisce piu blocchi (bozze AI) dopo after_id o in fondo, in un'unica transazione.
-        blocks.MapPost("/bulk", async (BulkBlocksRequest body, string? pageId, RagService rag, FolderProfileService folderProfiles, CancellationToken ct) =>
+        blocks.MapPost("/bulk", async (BulkBlocksRequest body, string? pageId, RagService rag, ContentProfileService ContentProfiles, CancellationToken ct) =>
         {
             if (string.IsNullOrWhiteSpace(pageId) || !Guid.TryParse(pageId, out _))
                 return ApiResults.BadRequest("page_id is required");
@@ -50,12 +50,12 @@ public static class BlocksEndpoints
 
             var (_, all) = await BlocksRepository.InsertDraftsAsync(pageId, body.Blocks, body.AfterId, ct);
             await rag.IndexPageSafeAsync(pageId);
-            await folderProfiles.MarkAncestorsStaleAsync(pageId, ct);
+            await ContentProfiles.MarkAncestorsStaleAsync(pageId, ct);
             return Results.Ok(new BlocksResponse { Blocks = all, IsEmpty = BlocksRepository.IsEmptyPage(all) });
         });
 
         // Sostituisce tutti i blocchi della pagina con le bozze fornite.
-        blocks.MapPut("/replace", async (ReplaceBlocksRequest body, string? pageId, RagService rag, FolderProfileService folderProfiles, CancellationToken ct) =>
+        blocks.MapPut("/replace", async (ReplaceBlocksRequest body, string? pageId, RagService rag, ContentProfileService ContentProfiles, CancellationToken ct) =>
         {
             if (string.IsNullOrWhiteSpace(pageId) || !Guid.TryParse(pageId, out _))
                 return ApiResults.BadRequest("page_id is required");
@@ -64,23 +64,23 @@ public static class BlocksEndpoints
 
             var all = await BlocksRepository.ReplaceAllAsync(pageId, body.Blocks, ct);
             await rag.IndexPageSafeAsync(pageId);
-            await folderProfiles.MarkAncestorsStaleAsync(pageId, ct);
+            await ContentProfiles.MarkAncestorsStaleAsync(pageId, ct);
             return Results.Ok(new BlocksResponse { Blocks = all, IsEmpty = BlocksRepository.IsEmptyPage(all) });
         });
 
         // Sposta active_id nella posizione di over_id e restituisce lo stato aggiornato.
-        blocks.MapPut("/reorder", async (ReorderBlocksRequest body, RagService rag, FolderProfileService folderProfiles, CancellationToken ct) =>
+        blocks.MapPut("/reorder", async (ReorderBlocksRequest body, RagService rag, ContentProfileService ContentProfiles, CancellationToken ct) =>
         {
             if (string.IsNullOrWhiteSpace(body.PageId) || string.IsNullOrWhiteSpace(body.ActiveId) || string.IsNullOrWhiteSpace(body.OverId))
                 return ApiResults.BadRequest("page_id, active_id and over_id are required");
 
             var all = await BlocksRepository.MoveAsync(body.PageId, body.ActiveId, body.OverId, ct);
             await rag.IndexPageSafeAsync(body.PageId);
-            await folderProfiles.MarkAncestorsStaleAsync(body.PageId, ct);
+            await ContentProfiles.MarkAncestorsStaleAsync(body.PageId, ct);
             return Results.Ok(new BlocksResponse { Blocks = all, IsEmpty = BlocksRepository.IsEmptyPage(all) });
         });
 
-        blocks.MapPut("/{id}", async (string id, UpdateBlockRequest body, RagService rag, FolderProfileService folderProfiles, CancellationToken ct) =>
+        blocks.MapPut("/{id}", async (string id, UpdateBlockRequest body, RagService rag, ContentProfileService ContentProfiles, CancellationToken ct) =>
         {
             if (body.Type is not null && !BlockTypes.All.Contains(body.Type))
                 return ApiResults.BadRequest($"Unknown block type: {body.Type}");
@@ -92,13 +92,13 @@ public static class BlocksEndpoints
             if (contentChanged)
             {
                 await rag.IndexPageSafeAsync(block.PageId);
-                await folderProfiles.MarkAncestorsStaleAsync(block.PageId, ct);
+                await ContentProfiles.MarkAncestorsStaleAsync(block.PageId, ct);
             }
             return Results.Ok(new UpdateBlockResponse { Block = block, Blocks = all, IsEmpty = BlocksRepository.IsEmptyPage(all) });
         });
 
         // Elimina il blocco; se era l'ultimo, ricrea un paragrafo vuoto come segnaposto.
-        blocks.MapDelete("/{id}", async (string id, RagService rag, FolderProfileService folderProfiles, CancellationToken ct) =>
+        blocks.MapDelete("/{id}", async (string id, RagService rag, ContentProfileService ContentProfiles, CancellationToken ct) =>
         {
             var pageId = await BlocksRepository.GetPageIdAsync(id, ct);
             await BlocksRepository.DeleteBlockAsync(id, ct);
@@ -111,7 +111,7 @@ public static class BlocksEndpoints
             if (pageId is not null)
             {
                 await rag.IndexPageSafeAsync(pageId);
-                await folderProfiles.MarkAncestorsStaleAsync(pageId, ct);
+                await ContentProfiles.MarkAncestorsStaleAsync(pageId, ct);
             }
             return Results.Ok(new DeleteBlockResponse { Blocks = all, IsEmpty = BlocksRepository.IsEmptyPage(all) });
         });

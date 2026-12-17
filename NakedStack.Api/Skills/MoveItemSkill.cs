@@ -8,11 +8,11 @@ namespace NakedStack.Api.Skills;
 /// <summary>Skill per spostare una pagina, una cartella o un grafico in un'altra cartella o in radice.</summary>
 public sealed class MoveItemSkill : ILibrarySkill
 {
-    private readonly FolderProfileService _folderProfiles;
+    private readonly ContentProfileService _ContentProfiles;
 
-    public MoveItemSkill(FolderProfileService folderProfiles)
+    public MoveItemSkill(ContentProfileService ContentProfiles)
     {
-        _folderProfiles = folderProfiles;
+        _ContentProfiles = ContentProfiles;
     }
 
     public SkillInfo Info => new()
@@ -43,8 +43,8 @@ public sealed class MoveItemSkill : ILibrarySkill
             var oldGraphParentId = graph.ParentPageId;
             var moved = await ConceptMapsRepository.UpdateParentPageAsync(conceptMapId, parentId, ct);
             if (!moved) return new SkillResult { Success = false, Message = "Grafico non trovato." };
-            await _folderProfiles.MarkAncestorsStaleAsync(oldGraphParentId, ct);
-            await _folderProfiles.MarkAncestorsStaleAsync(parentId, ct);
+            await _ContentProfiles.MarkAncestorsStaleAsync(oldGraphParentId, ct);
+            await _ContentProfiles.MarkAncestorsStaleAsync(parentId, ct);
             var (tree, favorites) = await PagesRepository.GetTreeAndFavoritesAsync(ct);
             return new SkillResult
             {
@@ -75,8 +75,8 @@ public sealed class MoveItemSkill : ILibrarySkill
         }, ct);
         if (updated is null) return new SkillResult { Success = false, Message = "Spostamento non riuscito." };
 
-        await _folderProfiles.MarkAncestorsStaleAsync(oldParentId, ct);
-        await _folderProfiles.MarkAncestorsStaleAsync(page.Id, ct);
+        await _ContentProfiles.MarkAncestorsStaleAsync(oldParentId, ct);
+        await _ContentProfiles.MarkAncestorsStaleAsync(page.Id, ct);
 
         var (nextTree, nextFavorites) = await PagesRepository.GetTreeAndFavoritesAsync(ct);
         return new SkillResult

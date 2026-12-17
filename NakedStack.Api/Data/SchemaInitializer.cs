@@ -58,7 +58,7 @@ public static class SchemaInitializer
         }
 
         // Migrazione additiva: aggiunge folder_profile alle pagine esistenti.
-        await using (var folderProfileMigration = new NpgsqlCommand("""
+        await using (var ContentProfileMigration = new NpgsqlCommand("""
             DO $$ BEGIN
               IF EXISTS (
                 SELECT 1 FROM information_schema.tables WHERE table_name = 'pages'
@@ -71,7 +71,7 @@ public static class SchemaInitializer
             END $$;
             """, connection))
         {
-            await folderProfileMigration.ExecuteNonQueryAsync(ct);
+            await ContentProfileMigration.ExecuteNonQueryAsync(ct);
         }
 
         // Migrazione additiva: aggiunge parent_page_id alle mappe concettuali esistenti.

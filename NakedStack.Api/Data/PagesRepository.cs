@@ -24,7 +24,7 @@ public static class PagesRepository
             Cover = reader.NullableStr("cover"),
             IsFavorite = reader.Bool("is_favorite"),
             Profile = reader.NullableStr("folder_profile") is { } profileJson
-                ? JsonSerializer.Deserialize<FolderProfile>(profileJson, NakedStackJson.Options)
+                ? JsonSerializer.Deserialize<ContentProfile>(profileJson, NakedStackJson.Options)
                 : null,
             CreatedAt = reader.TimestampMs("created_at"),
             UpdatedAt = reader.TimestampMs("updated_at"),
@@ -151,8 +151,8 @@ public static class PagesRepository
         return await reader.ReadAsync(ct) ? ReadPage(reader) : null;
     }
 
-    /// <summary>Salva il profilo di una cartella (sintesi, tag, temi, toni, riflessioni).</summary>
-    public static async Task UpdateFolderProfileAsync(string pageId, FolderProfile? profile, CancellationToken ct = default)
+    /// <summary>Salva il profilo di una pagina o cartella (sintesi, tag, temi, toni, riflessioni e altri tratti).</summary>
+    public static async Task UpdateContentProfileAsync(string pageId, ContentProfile? profile, CancellationToken ct = default)
     {
         if (!Guid.TryParse(pageId, out var guid)) return;
         await using var cmd = Db.DataSource.CreateCommand(
@@ -162,8 +162,8 @@ public static class PagesRepository
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
-    /// <summary>Marca come non aggiornato il profilo di una cartella.</summary>
-    public static async Task ClearFolderProfileAsync(string pageId, CancellationToken ct = default)
+    /// <summary>Marca come non aggiornato il profilo di una pagina o cartella.</summary>
+    public static async Task ClearContentProfileAsync(string pageId, CancellationToken ct = default)
     {
         if (!Guid.TryParse(pageId, out var guid)) return;
         await using var cmd = Db.DataSource.CreateCommand(

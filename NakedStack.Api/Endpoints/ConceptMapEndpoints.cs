@@ -46,13 +46,13 @@ public static class ConceptMapEndpoints
             });
         });
 
-        maps.MapPut("/{id:long}/topic", async (long id, UpdateConceptMapTopicRequest body, FolderProfileService folderProfiles, CancellationToken ct) =>
+        maps.MapPut("/{id:long}/topic", async (long id, UpdateConceptMapTopicRequest body, ContentProfileService ContentProfiles, CancellationToken ct) =>
         {
             if (string.IsNullOrWhiteSpace(body.Topic)) return ApiResults.BadRequest("Topic is required");
             var parentPageId = await ConceptMapsRepository.GetParentPageIdAsync(id, ct);
             var updated = await ConceptMapsRepository.UpdateTopicAsync(id, body.Topic.Trim(), ct);
             if (!updated) return ApiResults.NotFound("Concept map not found");
-            await folderProfiles.MarkAncestorsStaleAsync(parentPageId, ct);
+            await ContentProfiles.MarkAncestorsStaleAsync(parentPageId, ct);
             return Results.NoContent();
         });
 
@@ -72,7 +72,7 @@ public static class ConceptMapEndpoints
             });
         });
 
-        maps.MapPost("/{id:long}/restore", async (long id, RagService rag, FolderProfileService folderProfiles, CancellationToken ct) =>
+        maps.MapPost("/{id:long}/restore", async (long id, RagService rag, ContentProfileService ContentProfiles, CancellationToken ct) =>
         {
             var parentPageId = await ConceptMapsRepository.GetParentPageIdAsync(id, ct);
             var restored = await ConceptMapsRepository.RestoreAsync(id, ct);
@@ -84,29 +84,29 @@ public static class ConceptMapEndpoints
             {
                 await rag.IndexNodeDescriptionSafeAsync(id, description.NodeId, description.NodeLabel, description.Description);
             }
-            await folderProfiles.MarkAncestorsStaleAsync(parentPageId, ct);
+            await ContentProfiles.MarkAncestorsStaleAsync(parentPageId, ct);
             return Results.NoContent();
         });
 
-        maps.MapDelete("/{id:long}/permanent", async (long id, FolderProfileService folderProfiles, CancellationToken ct) =>
+        maps.MapDelete("/{id:long}/permanent", async (long id, ContentProfileService ContentProfiles, CancellationToken ct) =>
         {
             var parentPageId = await ConceptMapsRepository.GetParentPageIdAsync(id, ct);
             var deleted = await ConceptMapsRepository.DeleteAsync(id, ct);
             if (!deleted) return ApiResults.NotFound("Concept map not found");
-            await folderProfiles.MarkAncestorsStaleAsync(parentPageId, ct);
+            await ContentProfiles.MarkAncestorsStaleAsync(parentPageId, ct);
             return Results.NoContent();
         });
 
-        maps.MapDelete("/{id:long}", async (long id, FolderProfileService folderProfiles, CancellationToken ct) =>
+        maps.MapDelete("/{id:long}", async (long id, ContentProfileService ContentProfiles, CancellationToken ct) =>
         {
             var parentPageId = await ConceptMapsRepository.GetParentPageIdAsync(id, ct);
             var deleted = await ConceptMapsRepository.SoftDeleteAsync(id, ct);
             if (!deleted) return ApiResults.NotFound("Concept map not found");
-            await folderProfiles.MarkAncestorsStaleAsync(parentPageId, ct);
+            await ContentProfiles.MarkAncestorsStaleAsync(parentPageId, ct);
             return Results.NoContent();
         });
 
-        maps.MapPost("/", async (GenerateConceptMapRequest body, ConceptMapGenerator generator, FolderProfileService folderProfiles, CancellationToken ct) =>
+        maps.MapPost("/", async (GenerateConceptMapRequest body, ConceptMapGenerator generator, ContentProfileService ContentProfiles, CancellationToken ct) =>
         {
             if (string.IsNullOrWhiteSpace(body.Topic)) return ApiResults.BadRequest("Topic is required");
             var lang = string.IsNullOrWhiteSpace(body.Language) ? "it" : body.Language;
@@ -144,7 +144,7 @@ public static class ConceptMapEndpoints
                 conceptMapId = saved.Id;
                 version = saved.Version;
             }
-            await folderProfiles.MarkAncestorsStaleAsync(parentPageId, ct);
+            await ContentProfiles.MarkAncestorsStaleAsync(parentPageId, ct);
 
             var allVersions = !string.IsNullOrWhiteSpace(body.TopicId)
                 ? await ConceptMapsRepository.GetVersionsAsync(body.TopicId, lang, ct)

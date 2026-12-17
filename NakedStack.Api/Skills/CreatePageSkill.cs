@@ -12,13 +12,13 @@ public sealed class CreatePageSkill : ILibrarySkill
 {
     private readonly RagService _rag;
     private readonly ReorganizeLibrarySkill _reorganize;
-    private readonly FolderProfileService _folderProfiles;
+    private readonly ContentProfileService _ContentProfiles;
 
-    public CreatePageSkill(RagService rag, ReorganizeLibrarySkill reorganize, FolderProfileService folderProfiles)
+    public CreatePageSkill(RagService rag, ReorganizeLibrarySkill reorganize, ContentProfileService ContentProfiles)
     {
         _rag = rag;
         _reorganize = reorganize;
-        _folderProfiles = folderProfiles;
+        _ContentProfiles = ContentProfiles;
     }
 
     public SkillInfo Info => new()
@@ -51,7 +51,7 @@ public sealed class CreatePageSkill : ILibrarySkill
             Trace = context.Trace,
         }, ct);
 
-        await _folderProfiles.MarkAncestorsStaleAsync(page.Id, ct);
+        await _ContentProfiles.MarkAncestorsStaleAsync(page.Id, ct);
 
         var tree = reorg.Tree;
         var favorites = reorg.Favorites;

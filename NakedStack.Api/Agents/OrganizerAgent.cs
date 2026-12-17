@@ -21,7 +21,7 @@ public sealed class OrganizerAgent : IAgent
     private readonly CreateFolderSkill _createFolder;
     private readonly MoveItemSkill _moveItem;
     private readonly ReorganizeLibrarySkill _reorganize;
-    private readonly FolderProfileService _folderProfiles;
+    private readonly ContentProfileService _ContentProfiles;
 
     public OrganizerAgent(
         LlmClient client,
@@ -30,7 +30,7 @@ public sealed class OrganizerAgent : IAgent
         CreateFolderSkill createFolder,
         MoveItemSkill moveItem,
         ReorganizeLibrarySkill reorganize,
-        FolderProfileService folderProfiles)
+        ContentProfileService ContentProfiles)
     {
         _client = client;
         _jev = jev;
@@ -38,7 +38,7 @@ public sealed class OrganizerAgent : IAgent
         _createFolder = createFolder;
         _moveItem = moveItem;
         _reorganize = reorganize;
-        _folderProfiles = folderProfiles;
+        _ContentProfiles = ContentProfiles;
     }
 
     public AgentInfo Info => new()
@@ -237,7 +237,7 @@ public sealed class OrganizerAgent : IAgent
 
         foreach (var folder in folders)
         {
-            var profile = await _folderProfiles.GetProfileAsync(folder.Id, ct);
+            var profile = await _ContentProfiles.GetProfileAsync(folder.Id, ct);
             if (profile is null) continue;
             var labels = profile.Tags
                 .Concat(profile.Themes)
@@ -245,6 +245,13 @@ public sealed class OrganizerAgent : IAgent
                 .Concat(profile.Keywords)
                 .Concat(profile.Synonyms)
                 .Concat(profile.Entities)
+                .Concat(profile.KeyConcepts)
+                .Concat(profile.BestPractices)
+                .Concat(profile.Tools)
+                .Concat(profile.Technologies)
+                .Concat(profile.Aliases)
+                .Concat(profile.Abbreviations)
+                .Concat(profile.Acronyms)
                 .Concat(profile.PlacementHints)
                 .Concat(new[] { profile.Summary });
             if (labels.Any(label =>

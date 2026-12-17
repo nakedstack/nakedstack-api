@@ -7,13 +7,13 @@ namespace NakedStack.Api.Agents;
 public sealed class PagePlacementDecider
 {
     private readonly JevClient _jev;
-    private readonly FolderProfileService _folderProfiles;
+    private readonly ContentProfileService _contentProfiles;
     private readonly ILogger<PagePlacementDecider> _logger;
 
-    public PagePlacementDecider(JevClient jev, FolderProfileService folderProfiles, ILogger<PagePlacementDecider> logger)
+    public PagePlacementDecider(JevClient jev, ContentProfileService contentProfiles, ILogger<PagePlacementDecider> logger)
     {
         _jev = jev;
-        _folderProfiles = folderProfiles;
+        _contentProfiles = contentProfiles;
         _logger = logger;
     }
 
@@ -35,16 +35,10 @@ public sealed class PagePlacementDecider
                 var key = $"p{i}";
                 var page = pages[i];
                 byKey[key] = page;
-                if (page.Kind == PageKinds.Folder)
-                {
-                    var profile = await _folderProfiles.GetProfileAsync(page.Id, ct);
-                    var profileText = FolderProfileService.BuildProfileText(profile);
-                    criteria[key] = $"la nuova voce e un approfondimento o sottotema della cartella \"{page.Title}\"{profileText}";
-                }
-                else
-                {
-                    criteria[key] = $"la nuova voce e un approfondimento o sottotema della pagina \"{page.Title}\"";
-                }
+                var profile = await _contentProfiles.GetProfileAsync(page.Id, ct);
+                var profileText = ContentProfileService.BuildProfileText(profile);
+                var kindLabel = page.Kind == PageKinds.Folder ? "cartella" : "pagina";
+                criteria[key] = $"la nuova voce e un approfondimento o sottotema della {kindLabel} \"{page.Title}\"{profileText}";
             }
 
             var (parentKey, _) = await _jev.ChoiceAsync(state, question, criteria, ct);

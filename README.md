@@ -56,7 +56,7 @@ Altri componenti:
 - `DetailLevelDecider` — decide con JEV il livello di dettaglio (`base`, `intermedio`, `avanzato`).
 - `PagePlacementDecider` — decide con JEV dove collocare pagine, cartelle e grafici.
 - `PageTopicMatcher` — trova una pagina esistente sullo stesso argomento verificando con JEV la pertinenza del candidato e confrontando il titolo.
-- `FolderProfileService` — genera e mantiene il profilo delle cartelle (sintesi, tag, temi, argomenti, parole chiave, sinonimi, entita, tipi di contenuto, toni, riflessioni, domande, domande aperte, prerequisiti, argomenti correlati, casi d'uso, esempi, rischi, prossimi passi, fonti, suggerimenti di collocazione, cosa non appartiene, pubblico, difficolta, lingua, stato) e lo usa per aiutare JEV.
+- `ContentProfileService` — genera e mantiene il profilo di pagine e cartelle (sintesi, tag, temi, argomenti, parole chiave, sinonimi, entita, tipi di contenuto, toni, riflessioni, domande, domande aperte, prerequisiti, argomenti correlati, casi d'uso, esempi, rischi, prossimi passi, fonti, suggerimenti di collocazione, cosa non appartiene, pubblico, difficolta, lingua, stato, concetti chiave, glossario, errori comuni, buone pratiche, anti-pattern, confronti, storia, standard, strumenti, tecnologie, linguaggi, framework, librerie, comandi, formule, snippet, strutture dati, algoritmi, pattern, architetture, sicurezza, prestazioni, test, deployment, troubleshooting, FAQ, checklist, criteri di decisione, compromessi, limiti, alternative, dipendenze, compatibilita, versioni, licenze, costi, complessita, percorso di apprendimento, esercizi, progetti, riferimenti, alias, abbreviazioni, acronimi, metriche, benchmark, controesempi, analogie, citazioni, problemi aperti, direzioni di ricerca, etica, normative, accessibilita, scalabilita, affidabilita, osservabilita, manutenibilita, usabilita, interoperabilita, portabilita, estensibilita, modularita, riusabilita, testabilita, documentazione, community, ecosistema, stabilita, popolarita, adozione, curva di apprendimento) e lo usa per aiutare JEV.
 - `PageAiDecider` — decide con JEV l'azione sulla pagina (`chat`, `append`, `rewrite`, `generate`).
 - `AskService` — esegue la pipeline completa di una richiesta.
 - `WorkTrace` — raccoglie le fasi di lavoro (`WorkStep`) e le notifica in tempo reale.
@@ -157,7 +157,7 @@ Altri componenti:
 
 ## Schema database
 
-- `pages` — `kind` (`page` o `folder`), `parent_id`, `folder_profile` JSONB, `deleted_at`.
+- `pages` — `kind` (`page` o `folder`), `parent_id`, `folder_profile` JSONB (profilo di pagine e cartelle), `deleted_at`.
 - `blocks` — blocchi della pagina, `content` JSONB (incluso `table`).
 - `concept_maps` — `topic_id`, `language`, `version`, `payload`, `parent_page_id`, `deleted_at`.
 - `node_descriptions` — cache descrizioni dei nodi.

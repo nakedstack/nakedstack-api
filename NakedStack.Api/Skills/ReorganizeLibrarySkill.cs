@@ -21,20 +21,20 @@ public sealed class ReorganizeLibrarySkill : ILibrarySkill
     private readonly LlmClient _client;
     private readonly CreateFolderSkill _createFolder;
     private readonly MoveItemSkill _moveItem;
-    private readonly FolderProfileService _folderProfiles;
+    private readonly ContentProfileService _contentProfiles;
 
     public ReorganizeLibrarySkill(
         JevClient jev,
         LlmClient client,
         CreateFolderSkill createFolder,
         MoveItemSkill moveItem,
-        FolderProfileService folderProfiles)
+        ContentProfileService contentProfiles)
     {
         _jev = jev;
         _client = client;
         _createFolder = createFolder;
         _moveItem = moveItem;
-        _folderProfiles = folderProfiles;
+        _contentProfiles = contentProfiles;
     }
 
     public SkillInfo Info => new()
@@ -244,8 +244,8 @@ public sealed class ReorganizeLibrarySkill : ILibrarySkill
             foreach (var folder in folders)
             {
                 var parent = folder.ParentId is not null && byId.TryGetValue(folder.ParentId, out var parentTitle) ? parentTitle : "(radice)";
-                var profile = await _folderProfiles.GetProfileAsync(folder.Id, ct);
-                var profileText = FolderProfileService.BuildProfileText(profile);
+                var profile = await _contentProfiles.GetProfileAsync(folder.Id, ct);
+                var profileText = ContentProfileService.BuildProfileText(profile);
                 sb.AppendLine($"- \"{folder.Title}\" (id: {folder.Id}, genitore: {parent}){profileText}");
             }
         }
@@ -258,7 +258,9 @@ public sealed class ReorganizeLibrarySkill : ILibrarySkill
             foreach (var page in contentPages)
             {
                 var parent = page.ParentId is not null && byId.TryGetValue(page.ParentId, out var parentTitle) ? parentTitle : "(radice)";
-                sb.AppendLine($"- \"{page.Title}\" (id: {page.Id}, genitore: {parent})");
+                var profile = await _contentProfiles.GetProfileAsync(page.Id, ct);
+                var profileText = ContentProfileService.BuildProfileText(profile);
+                sb.AppendLine($"- \"{page.Title}\" (id: {page.Id}, genitore: {parent}){profileText}");
             }
         }
 

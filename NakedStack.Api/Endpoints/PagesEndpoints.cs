@@ -24,7 +24,7 @@ public static class PagesEndpoints
         });
 
         // Crea la pagina insieme al primo blocco paragrafo: il client riceve lo stato completo.
-        pages.MapPost("/", async (CreatePageRequest body, RagService rag, FolderProfileService folderProfiles, CancellationToken ct) =>
+        pages.MapPost("/", async (CreatePageRequest body, RagService rag, ContentProfileService ContentProfiles, CancellationToken ct) =>
         {
             var page = await PagesRepository.CreatePageAsync(body, ct);
             var block = await BlocksRepository.CreateBlockAsync(new CreateBlockRequest
@@ -34,7 +34,7 @@ public static class PagesEndpoints
                 Position = 0,
             }, ct);
             await rag.IndexPageSafeAsync(page.Id);
-            await folderProfiles.MarkAncestorsStaleAsync(page.Id, ct);
+            await ContentProfiles.MarkAncestorsStaleAsync(page.Id, ct);
             return Results.Json(new CreatePageResponse { Page = page, Block = block }, statusCode: 201);
         });
 
@@ -49,26 +49,26 @@ public static class PagesEndpoints
             return Results.Ok(new PageWithBlocks { Page = page, Blocks = blocks, IsEmpty = BlocksRepository.IsEmptyPage(blocks) });
         });
 
-        pages.MapPut("/{id}", async (string id, UpdatePageRequest body, RagService rag, FolderProfileService folderProfiles, CancellationToken ct) =>
+        pages.MapPut("/{id}", async (string id, UpdatePageRequest body, RagService rag, ContentProfileService ContentProfiles, CancellationToken ct) =>
         {
             var page = await PagesRepository.UpdatePageAsync(id, body, ct);
             if (page is null) return ApiResults.NotFound("Not found");
             await rag.IndexPageSafeAsync(id);
-            await folderProfiles.MarkAncestorsStaleAsync(id, ct);
+            await ContentProfiles.MarkAncestorsStaleAsync(id, ct);
             var (tree, favorites) = await PagesRepository.GetTreeAndFavoritesAsync(ct);
             return Results.Ok(new UpdatePageResponse { Page = page, Tree = tree, Favorites = favorites });
         });
 
         // Soft-delete: restituisce l'albero aggiornato e la pagina su cui navigare.
         // Se non resta nessuna pagina, nextPageId e vuoto e il client mostra la pagina vuota.
-        pages.MapDelete("/{id}", async (string id, FolderProfileService folderProfiles, CancellationToken ct) =>
+        pages.MapDelete("/{id}", async (string id, ContentProfileService ContentProfiles, CancellationToken ct) =>
         {
             var page = await PagesRepository.GetPageAsync(id, ct);
             var parentId = page?.ParentId;
             var tree = await PagesRepository.GetPageTreeAsync(ct);
             var nextPageId = PagesRepository.FindNextPageId(tree, id);
             await PagesRepository.DeletePageAsync(id, ct);
-            await folderProfiles.MarkAncestorsStaleAsync(parentId, ct);
+            await ContentProfiles.MarkAncestorsStaleAsync(parentId, ct);
             var updatedTree = await PagesRepository.GetPageTreeAsync(ct);
 
             var favorites = PagesRepository.Flatten(updatedTree).Where(p => p.IsFavorite).ToList();
@@ -79,9 +79,9 @@ public static class PagesEndpoints
             Results.Ok(await PagesRepository.GetPageAncestorsAsync(id, ct)));
 
         // Profilo aggiornato di una cartella: sintesi, tag, temi, toni e riflessioni.
-        pages.MapGet("/{id}/profile", async (string id, FolderProfileService folderProfiles, CancellationToken ct) =>
+        pages.MapGet("/{id}/profile", async (string id, ContentProfileService ContentProfiles, CancellationToken ct) =>
         {
-            var profile = await folderProfiles.GetProfileAsync(id, ct);
+            var profile = await ContentProfiles.GetProfileAsync(id, ct);
             return profile is null ? ApiResults.NotFound("Folder not found") : Results.Ok(profile);
         });
 
@@ -93,7 +93,7 @@ public static class PagesEndpoints
             return Results.Ok(new ToggleFavoriteResponse { Page = page, Tree = tree, Favorites = favorites });
         });
 
-        pages.MapPost("/{id}/restore", async (string id, RagService rag, FolderProfileService folderProfiles, CancellationToken ct) =>
+        pages.MapPost("/{id}/restore", async (string id, RagService rag, ContentProfileService ContentProfiles, CancellationToken ct) =>
         {
             var page = await PagesRepository.RestorePageAsync(id, ct);
             if (page is null) return ApiResults.NotFound("Not found");
@@ -102,17 +102,17 @@ public static class PagesEndpoints
             {
                 await rag.IndexPageSafeAsync(pageId);
             }
-            await folderProfiles.MarkAncestorsStaleAsync(id, ct);
+            await ContentProfiles.MarkAncestorsStaleAsync(id, ct);
             var (tree, favorites) = await PagesRepository.GetTreeAndFavoritesAsync(ct);
             return Results.Ok(new RestorePageResponse { Page = page, Tree = tree, Favorites = favorites });
         });
 
-        pages.MapDelete("/{id}/permanent", async (string id, FolderProfileService folderProfiles, CancellationToken ct) =>
+        pages.MapDelete("/{id}/permanent", async (string id, ContentProfileService ContentProfiles, CancellationToken ct) =>
         {
             var page = await PagesRepository.GetPageAsync(id, ct);
             var parentId = page?.ParentId;
             await PagesRepository.PermanentDeletePageAsync(id, ct);
-            await folderProfiles.MarkAncestorsStaleAsync(parentId, ct);
+            await ContentProfiles.MarkAncestorsStaleAsync(parentId, ct);
             var (tree, favorites) = await PagesRepository.GetTreeAndFavoritesAsync(ct);
             return Results.Ok(new PermanentDeleteResponse { Tree = tree, Favorites = favorites });
         });
