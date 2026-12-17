@@ -46,6 +46,7 @@ public static class BlockPrompts
         - Per codice inline: { "text": "...", "annotations": { "code": true } }
         - divider non ha rich_text: "content": {}
         - image richiede "url" e opzionalmente "caption"
+        - Per callout: "icon" e un nome testuale tra lightbulb, info, warning, note, tip, check, star, question, flag, bookmark, pin, sparkle, quote, code, list, bug, fire, heart, thumbs_up, thumbs_down, lightning (mai emoji o caratteri unicode)
         - Non usare emoji in reply. Non usare markdown in reply (è testo semplice).
         """;
 
