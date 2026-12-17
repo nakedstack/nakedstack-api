@@ -9,7 +9,7 @@ public static class SchemaInitializer
     {
         ["pages"] = new[] { "id", "title", "parent_id", "icon", "cover", "is_favorite", "created_at", "updated_at", "deleted_at" },
         ["blocks"] = new[] { "id", "page_id", "parent_block_id", "type", "content", "position", "created_at", "updated_at" },
-        ["concept_maps"] = new[] { "id", "topic_id", "language", "version", "payload", "created_at" },
+        ["concept_maps"] = new[] { "id", "topic_id", "language", "version", "payload", "favorite", "deleted_at", "created_at" },
         ["node_descriptions"] = new[] { "id", "concept_map_id", "node_id", "version", "node_label", "node_group", "description", "created_at" },
     };
 
@@ -38,6 +38,40 @@ public static class SchemaInitializer
             """, connection))
         {
             await migration.ExecuteNonQueryAsync(ct);
+        }
+
+        // Migrazione additiva: aggiunge favorite alle mappe concettuali esistenti.
+        await using (var mapFavoriteMigration = new NpgsqlCommand("""
+            DO $$ BEGIN
+              IF EXISTS (
+                SELECT 1 FROM information_schema.tables WHERE table_name = 'concept_maps'
+              ) AND NOT EXISTS (
+                SELECT 1 FROM information_schema.columns
+                WHERE table_name = 'concept_maps' AND column_name = 'favorite'
+              ) THEN
+                ALTER TABLE concept_maps ADD COLUMN favorite BOOLEAN NOT NULL DEFAULT false;
+              END IF;
+            END $$;
+            """, connection))
+        {
+            await mapFavoriteMigration.ExecuteNonQueryAsync(ct);
+        }
+
+        // Migrazione additiva: aggiunge deleted_at alle mappe concettuali esistenti.
+        await using (var mapDeletedMigration = new NpgsqlCommand("""
+            DO $$ BEGIN
+              IF EXISTS (
+                SELECT 1 FROM information_schema.tables WHERE table_name = 'concept_maps'
+              ) AND NOT EXISTS (
+                SELECT 1 FROM information_schema.columns
+                WHERE table_name = 'concept_maps' AND column_name = 'deleted_at'
+              ) THEN
+                ALTER TABLE concept_maps ADD COLUMN deleted_at TIMESTAMPTZ DEFAULT NULL;
+              END IF;
+            END $$;
+            """, connection))
+        {
+            await mapDeletedMigration.ExecuteNonQueryAsync(ct);
         }
 
         foreach (var table in ExpectedTables.Keys)

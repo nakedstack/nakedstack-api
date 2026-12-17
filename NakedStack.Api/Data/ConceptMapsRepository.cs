@@ -25,7 +25,7 @@ public static class ConceptMapsRepository
     public static async Task<StoredConceptMap?> GetLatestAsync(string topicId, string language, CancellationToken ct = default)
     {
         await using var cmd = Db.DataSource.CreateCommand(
-            "SELECT id, version, payload FROM concept_maps WHERE topic_id = $1 AND language = $2 ORDER BY version DESC LIMIT 1");
+            "SELECT id, version, payload FROM concept_maps WHERE topic_id = $1 AND language = $2 AND deleted_at IS NULL ORDER BY version DESC LIMIT 1");
         cmd.Parameters.AddWithValue(topicId);
         cmd.Parameters.AddWithValue(language);
         await using var reader = await cmd.ExecuteReaderAsync(ct);
@@ -40,7 +40,7 @@ public static class ConceptMapsRepository
     {
         var result = new List<ConceptMapVersion>();
         await using var cmd = Db.DataSource.CreateCommand(
-            "SELECT id, version, created_at FROM concept_maps WHERE topic_id = $1 AND language = $2 ORDER BY version DESC");
+            "SELECT id, version, created_at FROM concept_maps WHERE topic_id = $1 AND language = $2 AND deleted_at IS NULL ORDER BY version DESC");
         cmd.Parameters.AddWithValue(topicId);
         cmd.Parameters.AddWithValue(language);
         await using var reader = await cmd.ExecuteReaderAsync(ct);
@@ -54,6 +54,33 @@ public static class ConceptMapsRepository
             });
         }
         return result;
+    }
+
+    public static async Task<List<ConceptMapSummary>> GetListAsync(string language, CancellationToken ct = default)
+    {
+        var result = new List<ConceptMapSummary>();
+        await using var cmd = Db.DataSource.CreateCommand("""
+            SELECT DISTINCT ON (topic_id) id, topic_id, version, payload, favorite, created_at
+            FROM concept_maps
+            WHERE language = $1 AND deleted_at IS NULL
+            ORDER BY topic_id, version DESC
+            """);
+        cmd.Parameters.AddWithValue(language);
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            var payload = JsonSerializer.Deserialize<ConceptMapPayload>(reader.Str("payload"), NakedStackJson.Options) ?? new ConceptMapPayload();
+            result.Add(new ConceptMapSummary
+            {
+                TopicId = reader.Str("topic_id"),
+                Topic = payload.Topic,
+                ConceptMapId = reader.Long("id"),
+                Version = reader.Int("version"),
+                IsFavorite = reader.GetBoolean(reader.GetOrdinal("favorite")),
+                CreatedAt = reader.GetDateTime(reader.GetOrdinal("created_at")).ToString("O"),
+            });
+        }
+        return result.OrderByDescending(x => x.CreatedAt).ToList();
     }
 
     public static async Task<(long Id, int Version)> SaveAsync(
@@ -70,6 +97,74 @@ public static class ConceptMapsRepository
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         await reader.ReadAsync(ct);
         return (reader.Long("id"), reader.Int("version"));
+    }
+
+    public static async Task<List<ConceptMapSummary>> GetDeletedListAsync(string language, CancellationToken ct = default)
+    {
+        var result = new List<ConceptMapSummary>();
+        await using var cmd = Db.DataSource.CreateCommand("""
+            SELECT DISTINCT ON (topic_id) id, topic_id, version, payload, favorite, deleted_at
+            FROM concept_maps
+            WHERE language = $1 AND deleted_at IS NOT NULL
+            ORDER BY topic_id, version DESC
+            """);
+        cmd.Parameters.AddWithValue(language);
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            var payload = JsonSerializer.Deserialize<ConceptMapPayload>(reader.Str("payload"), NakedStackJson.Options) ?? new ConceptMapPayload();
+            result.Add(new ConceptMapSummary
+            {
+                TopicId = reader.Str("topic_id"),
+                Topic = payload.Topic,
+                ConceptMapId = reader.Long("id"),
+                Version = reader.Int("version"),
+                IsFavorite = reader.GetBoolean(reader.GetOrdinal("favorite")),
+                DeletedAt = reader.GetDateTime(reader.GetOrdinal("deleted_at")).ToString("O"),
+            });
+        }
+        return result.OrderByDescending(x => x.DeletedAt).ToList();
+    }
+
+    public static async Task<bool> SoftDeleteAsync(long id, CancellationToken ct = default)
+    {
+        await using var cmd = Db.DataSource.CreateCommand(
+            "UPDATE concept_maps SET deleted_at = NOW() WHERE id = $1 AND deleted_at IS NULL");
+        cmd.Parameters.AddWithValue(id);
+        return await cmd.ExecuteNonQueryAsync(ct) > 0;
+    }
+
+    public static async Task<bool> RestoreAsync(long id, CancellationToken ct = default)
+    {
+        await using var cmd = Db.DataSource.CreateCommand(
+            "UPDATE concept_maps SET deleted_at = NULL WHERE id = $1 AND deleted_at IS NOT NULL");
+        cmd.Parameters.AddWithValue(id);
+        return await cmd.ExecuteNonQueryAsync(ct) > 0;
+    }
+
+    public static async Task<bool> UpdateTopicAsync(long id, string topic, CancellationToken ct = default)
+    {
+        var map = await GetByIdAsync(id, ct);
+        if (map is null) return false;
+        map.Payload.Topic = topic;
+        await UpdatePayloadAsync(id, map.Payload, ct);
+        return true;
+    }
+
+    public static async Task<bool?> ToggleFavoriteAsync(long id, CancellationToken ct = default)
+    {
+        await using var cmd = Db.DataSource.CreateCommand(
+            "UPDATE concept_maps SET favorite = NOT favorite WHERE id = $1 RETURNING favorite");
+        cmd.Parameters.AddWithValue(id);
+        var result = await cmd.ExecuteScalarAsync(ct);
+        return result is bool favorite ? favorite : null;
+    }
+
+    public static async Task<bool> DeleteAsync(long id, CancellationToken ct = default)
+    {
+        await using var cmd = Db.DataSource.CreateCommand("DELETE FROM concept_maps WHERE id = $1");
+        cmd.Parameters.AddWithValue(id);
+        return await cmd.ExecuteNonQueryAsync(ct) > 0;
     }
 
     public static async Task UpdatePayloadAsync(long conceptMapId, ConceptMapPayload payload, CancellationToken ct = default)

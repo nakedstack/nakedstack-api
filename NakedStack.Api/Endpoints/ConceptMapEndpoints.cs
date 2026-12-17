@@ -37,6 +37,56 @@ public static class ConceptMapEndpoints
             });
         });
 
+        maps.MapGet("/list", async (string? language, CancellationToken ct) =>
+        {
+            var lang = string.IsNullOrWhiteSpace(language) ? "it" : language;
+            return Results.Ok(new ConceptMapListResponse
+            {
+                Items = await ConceptMapsRepository.GetListAsync(lang, ct),
+            });
+        });
+
+        maps.MapPut("/{id:long}/topic", async (long id, UpdateConceptMapTopicRequest body, CancellationToken ct) =>
+        {
+            if (string.IsNullOrWhiteSpace(body.Topic)) return ApiResults.BadRequest("Topic is required");
+            var updated = await ConceptMapsRepository.UpdateTopicAsync(id, body.Topic.Trim(), ct);
+            return updated ? Results.NoContent() : ApiResults.NotFound("Concept map not found");
+        });
+
+        maps.MapPost("/{id:long}/favorite", async (long id, CancellationToken ct) =>
+        {
+            var favorite = await ConceptMapsRepository.ToggleFavoriteAsync(id, ct);
+            if (favorite is null) return ApiResults.NotFound("Concept map not found");
+            return Results.Ok(new ConceptMapFavoriteResponse { IsFavorite = favorite.Value });
+        });
+
+        maps.MapGet("/trash", async (string? language, CancellationToken ct) =>
+        {
+            var lang = string.IsNullOrWhiteSpace(language) ? "it" : language;
+            return Results.Ok(new ConceptMapListResponse
+            {
+                Items = await ConceptMapsRepository.GetDeletedListAsync(lang, ct),
+            });
+        });
+
+        maps.MapPost("/{id:long}/restore", async (long id, CancellationToken ct) =>
+        {
+            var restored = await ConceptMapsRepository.RestoreAsync(id, ct);
+            return restored ? Results.NoContent() : ApiResults.NotFound("Concept map not found");
+        });
+
+        maps.MapDelete("/{id:long}/permanent", async (long id, CancellationToken ct) =>
+        {
+            var deleted = await ConceptMapsRepository.DeleteAsync(id, ct);
+            return deleted ? Results.NoContent() : ApiResults.NotFound("Concept map not found");
+        });
+
+        maps.MapDelete("/{id:long}", async (long id, CancellationToken ct) =>
+        {
+            var deleted = await ConceptMapsRepository.SoftDeleteAsync(id, ct);
+            return deleted ? Results.NoContent() : ApiResults.NotFound("Concept map not found");
+        });
+
         maps.MapPost("/", async (GenerateConceptMapRequest body, LlmClient client, CancellationToken ct) =>
         {
             if (string.IsNullOrWhiteSpace(body.Topic)) return ApiResults.BadRequest("Topic is required");
