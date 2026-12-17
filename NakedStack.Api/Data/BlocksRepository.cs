@@ -18,7 +18,9 @@ public static class BlocksRepository
             ParentBlockId = reader.NullableUuid("parent_block_id")?.ToString(),
             Type = reader.Str("type"),
             Content = content,
-            Text = string.Concat(content.RichText?.Select(s => s.Text) ?? Enumerable.Empty<string>()),
+            Text = content.Table is { Count: > 0 }
+                ? string.Join(" ", content.Table.SelectMany(row => row))
+                : string.Concat(content.RichText?.Select(s => s.Text) ?? Enumerable.Empty<string>()),
             Position = reader.Int("position"),
             CreatedAt = reader.TimestampMs("created_at"),
             UpdatedAt = reader.TimestampMs("updated_at"),
@@ -209,6 +211,7 @@ public static class BlocksRepository
     public static BlockContent NormalizeDraft(BlockDraft draft)
     {
         var content = draft.Content ?? new BlockContent();
+        if (content.Table is { Count: > 0 }) return content;
         if (content.RichText is null && !string.IsNullOrEmpty(draft.Text))
         {
             content.RichText = new List<RichTextSpan> { new() { Text = draft.Text, Annotations = new RichTextAnnotations() } };
@@ -228,6 +231,7 @@ public static class BlocksRepository
             Icon = draft.Icon ?? existing.Icon,
             PageId = draft.PageId ?? existing.PageId,
             Expanded = draft.Expanded ?? existing.Expanded,
+            Table = draft.Table ?? existing.Table,
         };
     }
 

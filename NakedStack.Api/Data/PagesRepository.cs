@@ -6,7 +6,7 @@ namespace NakedStack.Api.Data;
 /// <summary>Query sulle pagine (albero, cestino, preferiti).</summary>
 public static class PagesRepository
 {
-    private const string Columns = "id, title, parent_id, icon, cover, is_favorite, created_at, updated_at, deleted_at";
+    private const string Columns = "id, title, kind, parent_id, icon, cover, is_favorite, created_at, updated_at, deleted_at";
 
     private static readonly System.Globalization.CultureInfo Italian = new("it-IT");
 
@@ -17,6 +17,7 @@ public static class PagesRepository
         {
             Id = reader.Uuid("id").ToString(),
             Title = reader.Str("title"),
+            Kind = reader.Str("kind"),
             ParentId = reader.NullableUuid("parent_id")?.ToString(),
             Icon = reader.NullableStr("icon"),
             Cover = reader.NullableStr("cover"),
@@ -53,7 +54,7 @@ public static class PagesRepository
         var pages = await GetPagesAsync(ct);
         var map = pages.ToDictionary(p => p.Id, p => new PageTreeNode
         {
-            Id = p.Id, Title = p.Title, ParentId = p.ParentId, Icon = p.Icon, Cover = p.Cover,
+            Id = p.Id, Title = p.Title, Kind = p.Kind, ParentId = p.ParentId, Icon = p.Icon, Cover = p.Cover,
             IsFavorite = p.IsFavorite, CreatedAt = p.CreatedAt, UpdatedAt = p.UpdatedAt, DeletedAt = p.DeletedAt,
         });
 
@@ -107,11 +108,12 @@ public static class PagesRepository
     public static async Task<Page> CreatePageAsync(CreatePageRequest data, CancellationToken ct = default)
     {
         await using var cmd = Db.DataSource.CreateCommand("""
-            INSERT INTO pages (title, parent_id, icon)
-            VALUES ($1, $2, $3)
+            INSERT INTO pages (title, kind, parent_id, icon)
+            VALUES ($1, $2, $3, $4)
             RETURNING *
             """);
         cmd.Parameters.AddWithValue(data.Title ?? "Nuova pagina");
+        cmd.Parameters.AddWithValue(string.IsNullOrWhiteSpace(data.Kind) ? PageKinds.Page : data.Kind);
         cmd.Parameters.AddWithValue(ParseNullableGuid(data.ParentId) is { } parent ? parent : DBNull.Value);
         cmd.Parameters.AddWithValue((object?)data.Icon ?? DBNull.Value);
         await using var reader = await cmd.ExecuteReaderAsync(ct);
@@ -139,7 +141,7 @@ public static class PagesRepository
         values.Add(guid);
 
         await using var cmd = Db.DataSource.CreateCommand(
-            $"UPDATE pages SET {string.Join(", ", fields)} WHERE id = ${index} RETURNING *");
+            $"UPDATE pages SET {string.Join(", ", fields)} WHERE id = ${index} AND deleted_at IS NULL RETURNING *");
         for (var i = 0; i < values.Count; i++) cmd.Parameters.AddWithValue(values[i] ?? DBNull.Value);
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         return await reader.ReadAsync(ct) ? ReadPage(reader) : null;
@@ -160,6 +162,9 @@ public static class PagesRepository
             """);
         cmd.Parameters.AddWithValue(guid);
         await cmd.ExecuteNonQueryAsync(ct);
+
+        // Rimuove dalla memoria vettoriale i contenuti della pagina e dei suoi discendenti.
+        await RagRepository.DeleteByPageSubtreeAsync(id, ct);
     }
 
     public static async Task<List<Page>> GetDeletedPagesAsync(CancellationToken ct = default)
@@ -172,29 +177,71 @@ public static class PagesRepository
         return result;
     }
 
+    /// <summary>Ripristina la pagina e tutti i suoi discendenti.</summary>
     public static async Task<Page?> RestorePageAsync(string id, CancellationToken ct = default)
     {
         if (!Guid.TryParse(id, out var guid)) return null;
-        await using var cmd = Db.DataSource.CreateCommand(
-            "UPDATE pages SET deleted_at = NULL, updated_at = now() WHERE id = $1 RETURNING *");
+        await using var cmd = Db.DataSource.CreateCommand("""
+            WITH RECURSIVE subtree AS (
+              SELECT id FROM pages WHERE id = $1
+              UNION ALL
+              SELECT p.id FROM pages p JOIN subtree s ON p.parent_id = s.id
+            )
+            UPDATE pages SET deleted_at = NULL, updated_at = now()
+            WHERE id IN (SELECT id FROM subtree)
+            RETURNING *
+            """);
         cmd.Parameters.AddWithValue(guid);
         await using var reader = await cmd.ExecuteReaderAsync(ct);
-        return await reader.ReadAsync(ct) ? ReadPage(reader) : null;
+        Page? restored = null;
+        while (await reader.ReadAsync(ct))
+        {
+            var page = ReadPage(reader);
+            if (page.Id == id) restored = page;
+        }
+        return restored;
     }
 
+    /// <summary>Elimina definitivamente la pagina e tutti i suoi discendenti.</summary>
     public static async Task PermanentDeletePageAsync(string id, CancellationToken ct = default)
     {
         if (!Guid.TryParse(id, out var guid)) return;
-        await using var cmd = Db.DataSource.CreateCommand("DELETE FROM pages WHERE id = $1");
+        await using var cmd = Db.DataSource.CreateCommand("""
+            WITH RECURSIVE subtree AS (
+              SELECT id FROM pages WHERE id = $1
+              UNION ALL
+              SELECT p.id FROM pages p JOIN subtree s ON p.parent_id = s.id
+            )
+            DELETE FROM pages WHERE id IN (SELECT id FROM subtree)
+            """);
         cmd.Parameters.AddWithValue(guid);
         await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>Id della pagina e di tutti i suoi discendenti.</summary>
+    public static async Task<List<string>> GetSubtreeIdsAsync(string id, CancellationToken ct = default)
+    {
+        var result = new List<string>();
+        if (!Guid.TryParse(id, out var guid)) return result;
+        await using var cmd = Db.DataSource.CreateCommand("""
+            WITH RECURSIVE subtree AS (
+              SELECT id FROM pages WHERE id = $1
+              UNION ALL
+              SELECT p.id FROM pages p JOIN subtree s ON p.parent_id = s.id
+            )
+            SELECT id FROM subtree
+            """);
+        cmd.Parameters.AddWithValue(guid);
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct)) result.Add(reader.Uuid("id").ToString());
+        return result;
     }
 
     public static async Task<Page?> ToggleFavoriteAsync(string id, CancellationToken ct = default)
     {
         if (!Guid.TryParse(id, out var guid)) return null;
         await using var cmd = Db.DataSource.CreateCommand(
-            "UPDATE pages SET is_favorite = NOT is_favorite, updated_at = now() WHERE id = $1 RETURNING *");
+            "UPDATE pages SET is_favorite = NOT is_favorite, updated_at = now() WHERE id = $1 AND deleted_at IS NULL RETURNING *");
         cmd.Parameters.AddWithValue(guid);
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         return await reader.ReadAsync(ct) ? ReadPage(reader) : null;

@@ -16,6 +16,17 @@ public static class MarkdownRenderer
     private static readonly Regex UnorderedItemRegex = new(@"^[-*]\s", RegexOptions.Compiled);
     private static readonly Regex OrderedItemRegex = new(@"^\d+\.\s", RegexOptions.Compiled);
 
+    /// <summary>Versione testuale semplice per il pannello chat: rimuove i marcatori markdown e i termini correlati.</summary>
+    public static string ToPlainText(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return string.Empty;
+        var display = text.Split("---RELATED---")[0];
+        display = Regex.Replace(display, @"\[\[(.+?)\]\]", "$1");
+        display = display.Replace("**", string.Empty);
+        display = Regex.Replace(display, @"`([^`]+)`", "$1");
+        return display.Trim();
+    }
+
     /// <summary>Interpreta un testo completo (risposta AI) in una sequenza di blocchi di rendering.</summary>
     public static List<RenderNode> RenderDocument(string? text)
     {

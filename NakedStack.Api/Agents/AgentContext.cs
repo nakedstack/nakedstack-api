@@ -1,0 +1,47 @@
+using NakedStack.Contracts.Agents;
+using NakedStack.Contracts.Chat;
+using NakedStack.Contracts.Pages;
+
+namespace NakedStack.Api.Agents;
+
+/// <summary>Contesto di una richiesta all'assistente: messaggio, storico e pagina eventualmente aperta.</summary>
+public sealed class AgentContext
+{
+    public string Message { get; init; } = string.Empty;
+    public List<ChatEntry> History { get; init; } = new();
+    public string Language { get; init; } = "it";
+
+    /// <summary>Livello di dettaglio; viene deciso da JEV a partire dalla richiesta.</summary>
+    public string DetailLevel { get; set; } = "base";
+
+    /// <summary>Pagina o cartella aperta nella vista corrente; null fuori da una pagina esistente.</summary>
+    public Page? Page { get; init; }
+    public List<Block> Blocks { get; init; } = new();
+
+    /// <summary>Contesto aggiuntivo fornito dal chiamante (es. /api/chat).</summary>
+    public string? ExtraContext { get; init; }
+
+    /// <summary>True quando il messaggio risponde a una domanda di chiarimento dell'assistente.</summary>
+    public bool AnsweringQuestion { get; init; }
+
+    /// <summary>Intento del messaggio deciso da JEV: greeting, request, question, answer, insult o other.</summary>
+    public string Intent { get; set; } = MessageIntents.Other;
+
+    /// <summary>Contenuto della memoria vettoriale ripreso dall'utente, se presente.</summary>
+    public string? MemoryContext { get; init; }
+    public string? MemoryTitle { get; init; }
+    public string? MemorySourceType { get; init; }
+    public string? MemoryPageId { get; init; }
+
+    /// <summary>Traccia delle attivita svolte per questa richiesta.</summary>
+    public WorkTrace Trace { get; init; } = new();
+
+    public bool HasPage => Page is not null;
+
+    /// <summary>Testo di contesto per riprendere un argomento dalla memoria.</summary>
+    public string BuildMemoryContext()
+    {
+        if (string.IsNullOrWhiteSpace(MemoryContext)) return string.Empty;
+        return $"Contesto ripreso dalla memoria (argomento da continuare): \"{MemoryTitle}\"\n{MemoryContext}";
+    }
+}

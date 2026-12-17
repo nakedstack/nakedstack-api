@@ -1,4 +1,5 @@
 using NakedStack.Api.Data;
+using NakedStack.Api.Rag;
 using NakedStack.Contracts.Pages;
 
 namespace NakedStack.Api.Endpoints;
@@ -22,7 +23,7 @@ public static class PagesEndpoints
         });
 
         // Crea la pagina insieme al primo blocco paragrafo: il client riceve lo stato completo.
-        pages.MapPost("/", async (CreatePageRequest body, CancellationToken ct) =>
+        pages.MapPost("/", async (CreatePageRequest body, RagService rag, CancellationToken ct) =>
         {
             var page = await PagesRepository.CreatePageAsync(body, ct);
             var block = await BlocksRepository.CreateBlockAsync(new CreateBlockRequest
@@ -31,6 +32,7 @@ public static class PagesEndpoints
                 Type = BlockTypes.Paragraph,
                 Position = 0,
             }, ct);
+            await rag.IndexPageSafeAsync(page.Id);
             return Results.Json(new CreatePageResponse { Page = page, Block = block }, statusCode: 201);
         });
 
@@ -45,10 +47,11 @@ public static class PagesEndpoints
             return Results.Ok(new PageWithBlocks { Page = page, Blocks = blocks, IsEmpty = BlocksRepository.IsEmptyPage(blocks) });
         });
 
-        pages.MapPut("/{id}", async (string id, UpdatePageRequest body, CancellationToken ct) =>
+        pages.MapPut("/{id}", async (string id, UpdatePageRequest body, RagService rag, CancellationToken ct) =>
         {
             var page = await PagesRepository.UpdatePageAsync(id, body, ct);
             if (page is null) return ApiResults.NotFound("Not found");
+            await rag.IndexPageSafeAsync(id);
             var (tree, favorites) = await PagesRepository.GetTreeAndFavoritesAsync(ct);
             return Results.Ok(new UpdatePageResponse { Page = page, Tree = tree, Favorites = favorites });
         });
@@ -77,10 +80,15 @@ public static class PagesEndpoints
             return Results.Ok(new ToggleFavoriteResponse { Page = page, Tree = tree, Favorites = favorites });
         });
 
-        pages.MapPost("/{id}/restore", async (string id, CancellationToken ct) =>
+        pages.MapPost("/{id}/restore", async (string id, RagService rag, CancellationToken ct) =>
         {
             var page = await PagesRepository.RestorePageAsync(id, ct);
             if (page is null) return ApiResults.NotFound("Not found");
+            var subtreeIds = await PagesRepository.GetSubtreeIdsAsync(id, ct);
+            foreach (var pageId in subtreeIds)
+            {
+                await rag.IndexPageSafeAsync(pageId);
+            }
             var (tree, favorites) = await PagesRepository.GetTreeAndFavoritesAsync(ct);
             return Results.Ok(new RestorePageResponse { Page = page, Tree = tree, Favorites = favorites });
         });

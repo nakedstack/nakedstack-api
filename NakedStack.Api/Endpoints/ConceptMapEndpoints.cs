@@ -1,8 +1,7 @@
 using System.Text.Json;
-using NakedStack.Api.Ai;
 using NakedStack.Api.ConceptMap;
 using NakedStack.Api.Data;
-using NakedStack.Contracts;
+using NakedStack.Api.Rag;
 using NakedStack.Contracts.ConceptMap;
 
 namespace NakedStack.Api.Endpoints;
@@ -69,10 +68,18 @@ public static class ConceptMapEndpoints
             });
         });
 
-        maps.MapPost("/{id:long}/restore", async (long id, CancellationToken ct) =>
+        maps.MapPost("/{id:long}/restore", async (long id, RagService rag, CancellationToken ct) =>
         {
             var restored = await ConceptMapsRepository.RestoreAsync(id, ct);
-            return restored ? Results.NoContent() : ApiResults.NotFound("Concept map not found");
+            if (!restored) return ApiResults.NotFound("Concept map not found");
+
+            // Reindicizza le descrizioni dei nodi salvate per la mappa ripristinata.
+            var descriptions = await NodeDescriptionsRepository.GetAllAsync(id, ct);
+            foreach (var description in descriptions)
+            {
+                await rag.IndexNodeDescriptionSafeAsync(id, description.NodeId, description.NodeLabel, description.Description);
+            }
+            return Results.NoContent();
         });
 
         maps.MapDelete("/{id:long}/permanent", async (long id, CancellationToken ct) =>
@@ -87,7 +94,7 @@ public static class ConceptMapEndpoints
             return deleted ? Results.NoContent() : ApiResults.NotFound("Concept map not found");
         });
 
-        maps.MapPost("/", async (GenerateConceptMapRequest body, LlmClient client, CancellationToken ct) =>
+        maps.MapPost("/", async (GenerateConceptMapRequest body, ConceptMapGenerator generator, CancellationToken ct) =>
         {
             if (string.IsNullOrWhiteSpace(body.Topic)) return ApiResults.BadRequest("Topic is required");
             var lang = string.IsNullOrWhiteSpace(body.Language) ? "it" : body.Language;
@@ -103,21 +110,10 @@ public static class ConceptMapEndpoints
                 }
             }
 
-            var prompt = Prompts.BuildConceptMapPrompt(body.Topic, lang);
-            // Generazione: il modello chat produce il JSON con nodi e relazioni della mappa.
-            var raw = await client.CompleteAsync(new[] { new LlmClient.Message("user", prompt) },
-                new LlmClient.CompletionOptions { Temperature = 0.6, MaxTokens = 2048, JsonObject = true }, ct);
-
             ConceptMapPayload payload;
             try
             {
-                var generated = JsonSerializer.Deserialize<ConceptMapPayload>(raw, NakedStackJson.Options) ?? new ConceptMapPayload();
-                payload = new ConceptMapPayload
-                {
-                    Topic = body.Topic,
-                    Nodes = generated.Nodes ?? new List<RawGraphNode>(),
-                    Edges = generated.Edges ?? new List<RawGraphEdge>(),
-                };
+                payload = await generator.GenerateAsync(body.Topic, lang, ct);
             }
             catch (JsonException)
             {
@@ -128,7 +124,9 @@ public static class ConceptMapEndpoints
             var version = 1;
             if (!string.IsNullOrWhiteSpace(body.TopicId))
             {
-                var saved = await ConceptMapsRepository.SaveAsync(body.TopicId, lang, payload, ct);
+                // Se il topicId e una pagina esistente, il grafico viene contenuto in quella pagina.
+                var parentPage = await PagesRepository.GetPageAsync(body.TopicId, ct);
+                var saved = await ConceptMapsRepository.SaveAsync(body.TopicId, lang, payload, parentPage?.Id, ct);
                 conceptMapId = saved.Id;
                 version = saved.Version;
             }

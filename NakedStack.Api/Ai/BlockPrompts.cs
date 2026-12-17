@@ -11,7 +11,7 @@ namespace NakedStack.Api.Ai;
 public static class BlockPrompts
 {
     private const string BlockTypesAvailable =
-        "paragraph, heading_1, heading_2, heading_3, bulleted_list_item, numbered_list_item, quote, code, divider, callout, toggle, image";
+        "paragraph, heading_1, heading_2, heading_3, bulleted_list_item, numbered_list_item, quote, code, divider, callout, toggle, image, table";
 
     private const string JsonSchemaDescription = """
         Rispondi SEMPRE con un oggetto JSON valido (nessun testo fuori dal JSON), con questa struttura:
@@ -29,7 +29,8 @@ public static class BlockPrompts
                     "rich_text": [{ "text": "<testo>", "annotations": {} }],
                     /* opzionale per code: */ "language": "<linguaggio>",
                     /* opzionale per callout: */ "icon": "<icona>",
-                    /* opzionale per image: */ "url": "<url>"
+                    /* opzionale per image: */ "url": "<url>",
+                    /* per table: */ "table": [["Intestazione 1", "Intestazione 2"], ["Cella 1", "Cella 2"]]
                   }
                 }
               ]
@@ -37,7 +38,7 @@ public static class BlockPrompts
           ]
         }
 
-        Tipi di blocco disponibili: paragraph, heading_1, heading_2, heading_3, bulleted_list_item, numbered_list_item, quote, code, divider, callout, toggle, image.
+        Tipi di blocco disponibili: paragraph, heading_1, heading_2, heading_3, bulleted_list_item, numbered_list_item, quote, code, divider, callout, toggle, image, table.
 
         Ogni blocco esistente nel CONTENUTO ATTUALE ha un alias tra parentesi quadre, es. [b2]: usalo in afterId e blockId.
 
@@ -52,6 +53,7 @@ public static class BlockPrompts
         - Per codice inline: { "text": "...", "annotations": { "code": true } }
         - divider non ha rich_text: "content": {}
         - image richiede "url" e opzionalmente "caption"
+        - table usa "content": { "table": [["Intestazione 1", "Intestazione 2"], ["Cella 1", "Cella 2"]] }: la prima riga e l'intestazione
         - Per callout: "icon" e un nome testuale tra lightbulb, info, warning, note, tip, check, star, question, flag, bookmark, pin, sparkle, quote, code, list, bug, fire, heart, thumbs_up, thumbs_down, lightning (mai emoji o caratteri unicode)
         - Non usare emoji in reply. Non usare markdown in reply (è testo semplice).
         """;
@@ -69,6 +71,14 @@ public static class BlockPrompts
         for (var i = 0; i < ordered.Count; i++)
         {
             var block = ordered[i];
+            if (block.Type == BlockTypes.Table)
+            {
+                var rows = block.Content.Table ?? new List<List<string>>();
+                var tableText = string.Join("\n", rows.Select(row => "| " + string.Join(" | ", row) + " |"));
+                sb.AppendLine($"[{AliasOf(i)}] [table]");
+                sb.AppendLine(tableText);
+                continue;
+            }
             var text = string.Concat(block.Content.RichText?.Select(s => s.Text) ?? Enumerable.Empty<string>());
             var prefix = block.Type switch
             {

@@ -35,5 +35,27 @@ public static class RagEndpoints
         // Reindicizza tutte le pagine esistenti nella memoria vettoriale.
         rag.MapPost("/reindex", async (RagService service, CancellationToken ct) =>
             Results.Ok(await service.ReindexAllAsync(ct)));
+
+        // Elenco dei contenuti indicizzati nella memoria vettoriale, con la pagina collegata.
+        rag.MapGet("/memory", async (string? sourceType, int? limit, int? offset, CancellationToken ct) =>
+        {
+            var items = await RagRepository.ListMemoryAsync(sourceType, limit ?? 100, offset ?? 0, ct);
+            var total = await RagRepository.CountMemoryAsync(sourceType, ct);
+            return Results.Ok(new RagMemoryListResponse { Items = items, Total = total });
+        });
+
+        // Elimina un singolo contenuto dalla memoria vettoriale.
+        rag.MapDelete("/memory/{id:long}", async (long id, CancellationToken ct) =>
+        {
+            var deleted = await RagRepository.DeleteChunkAsync(id, ct);
+            return deleted ? Results.NoContent() : ApiResults.NotFound("Chunk not found");
+        });
+
+        // Elimina i contenuti orfani: pagine o mappe eliminate o mancanti.
+        rag.MapPost("/memory/cleanup", async (CancellationToken ct) =>
+        {
+            var deleted = await RagRepository.DeleteOrphansAsync(ct);
+            return Results.Ok(new RagCleanupResponse { Deleted = deleted });
+        });
     }
 }

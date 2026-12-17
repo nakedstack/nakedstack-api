@@ -7,17 +7,19 @@ namespace NakedStack.Api.Data;
 /// <summary>Persistenza delle mappe concettuali versionate.</summary>
 public static class ConceptMapsRepository
 {
-    public sealed record StoredConceptMap(long Id, int Version, ConceptMapPayload Payload);
+    public sealed record StoredConceptMap(long Id, string TopicId, string? ParentPageId, int Version, ConceptMapPayload Payload);
 
     public static async Task<StoredConceptMap?> GetByIdAsync(long id, CancellationToken ct = default)
     {
         await using var cmd = Db.DataSource.CreateCommand(
-            "SELECT id, version, payload FROM concept_maps WHERE id = $1");
+            "SELECT id, topic_id, parent_page_id, version, payload FROM concept_maps WHERE id = $1 AND deleted_at IS NULL");
         cmd.Parameters.AddWithValue(id);
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         if (!await reader.ReadAsync(ct)) return null;
         return new StoredConceptMap(
             reader.Long("id"),
+            reader.Str("topic_id"),
+            reader.NullableUuid("parent_page_id")?.ToString(),
             reader.Int("version"),
             JsonSerializer.Deserialize<ConceptMapPayload>(reader.Str("payload"), NakedStackJson.Options) ?? new ConceptMapPayload());
     }
@@ -25,13 +27,15 @@ public static class ConceptMapsRepository
     public static async Task<StoredConceptMap?> GetLatestAsync(string topicId, string language, CancellationToken ct = default)
     {
         await using var cmd = Db.DataSource.CreateCommand(
-            "SELECT id, version, payload FROM concept_maps WHERE topic_id = $1 AND language = $2 AND deleted_at IS NULL ORDER BY version DESC LIMIT 1");
+            "SELECT id, topic_id, parent_page_id, version, payload FROM concept_maps WHERE topic_id = $1 AND language = $2 AND deleted_at IS NULL ORDER BY version DESC LIMIT 1");
         cmd.Parameters.AddWithValue(topicId);
         cmd.Parameters.AddWithValue(language);
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         if (!await reader.ReadAsync(ct)) return null;
         return new StoredConceptMap(
             reader.Long("id"),
+            reader.Str("topic_id"),
+            reader.NullableUuid("parent_page_id")?.ToString(),
             reader.Int("version"),
             JsonSerializer.Deserialize<ConceptMapPayload>(reader.Str("payload"), NakedStackJson.Options) ?? new ConceptMapPayload());
     }
@@ -60,7 +64,7 @@ public static class ConceptMapsRepository
     {
         var result = new List<ConceptMapSummary>();
         await using var cmd = Db.DataSource.CreateCommand("""
-            SELECT DISTINCT ON (topic_id) id, topic_id, version, payload, favorite, created_at
+            SELECT DISTINCT ON (topic_id) id, topic_id, parent_page_id, version, payload, favorite, created_at
             FROM concept_maps
             WHERE language = $1 AND deleted_at IS NULL
             ORDER BY topic_id, version DESC
@@ -76,6 +80,7 @@ public static class ConceptMapsRepository
                 Topic = payload.Topic,
                 ConceptMapId = reader.Long("id"),
                 Version = reader.Int("version"),
+                ParentPageId = reader.NullableUuid("parent_page_id")?.ToString(),
                 IsFavorite = reader.GetBoolean(reader.GetOrdinal("favorite")),
                 CreatedAt = reader.GetDateTime(reader.GetOrdinal("created_at")).ToString("O"),
             });
@@ -84,28 +89,58 @@ public static class ConceptMapsRepository
     }
 
     public static async Task<(long Id, int Version)> SaveAsync(
-        string topicId, string language, ConceptMapPayload payload, CancellationToken ct = default)
+        string topicId, string language, ConceptMapPayload payload, string? parentPageId = null, CancellationToken ct = default)
     {
-        await using var cmd = Db.DataSource.CreateCommand("""
-            INSERT INTO concept_maps (topic_id, language, version, payload)
-            VALUES ($1, $2, (SELECT COALESCE(MAX(version), 0) + 1 FROM concept_maps WHERE topic_id = $1 AND language = $2), $3::jsonb)
+        // Recupera gli id delle versioni precedenti per rimuovere i loro chunk RAG dei nodi.
+        var oldIds = new List<long>();
+        await using (var oldCmd = Db.DataSource.CreateCommand(
+            "SELECT id FROM concept_maps WHERE topic_id = $1 AND language = $2"))
+        {
+            oldCmd.Parameters.AddWithValue(topicId);
+            oldCmd.Parameters.AddWithValue(language);
+            await using var oldReader = await oldCmd.ExecuteReaderAsync(ct);
+            while (await oldReader.ReadAsync(ct)) oldIds.Add(oldReader.Long("id"));
+        }
+
+        long newId;
+        int newVersion;
+        await using (var cmd = Db.DataSource.CreateCommand("""
+            INSERT INTO concept_maps (topic_id, language, version, payload, parent_page_id)
+            VALUES ($1, $2, (SELECT COALESCE(MAX(version), 0) + 1 FROM concept_maps WHERE topic_id = $1 AND language = $2), $3::jsonb, $4)
             RETURNING id, version
-            """);
-        cmd.Parameters.AddWithValue(topicId);
-        cmd.Parameters.AddWithValue(language);
-        cmd.Parameters.AddWithValue(JsonSerializer.Serialize(payload, NakedStackJson.Options));
-        await using var reader = await cmd.ExecuteReaderAsync(ct);
-        await reader.ReadAsync(ct);
-        return (reader.Long("id"), reader.Int("version"));
+            """))
+        {
+            cmd.Parameters.AddWithValue(topicId);
+            cmd.Parameters.AddWithValue(language);
+            cmd.Parameters.AddWithValue(JsonSerializer.Serialize(payload, NakedStackJson.Options));
+            cmd.Parameters.AddWithValue(Guid.TryParse(parentPageId, out var parentGuid) ? parentGuid : DBNull.Value);
+            await using var reader = await cmd.ExecuteReaderAsync(ct);
+            await reader.ReadAsync(ct);
+            newId = reader.Long("id");
+            newVersion = reader.Int("version");
+        }
+
+        foreach (var oldId in oldIds)
+        {
+            await RagRepository.DeleteBySourcePrefixAsync("node", $"{oldId}:", ct);
+        }
+
+        return (newId, newVersion);
     }
 
     public static async Task<List<ConceptMapSummary>> GetDeletedListAsync(string language, CancellationToken ct = default)
     {
         var result = new List<ConceptMapSummary>();
         await using var cmd = Db.DataSource.CreateCommand("""
-            SELECT DISTINCT ON (topic_id) id, topic_id, version, payload, favorite, deleted_at
+            SELECT DISTINCT ON (topic_id) id, topic_id, parent_page_id, version, payload, favorite, deleted_at
             FROM concept_maps
             WHERE language = $1 AND deleted_at IS NOT NULL
+              AND NOT EXISTS (
+                SELECT 1 FROM concept_maps active
+                WHERE active.topic_id = concept_maps.topic_id
+                  AND active.language = concept_maps.language
+                  AND active.deleted_at IS NULL
+              )
             ORDER BY topic_id, version DESC
             """);
         cmd.Parameters.AddWithValue(language);
@@ -119,6 +154,7 @@ public static class ConceptMapsRepository
                 Topic = payload.Topic,
                 ConceptMapId = reader.Long("id"),
                 Version = reader.Int("version"),
+                ParentPageId = reader.NullableUuid("parent_page_id")?.ToString(),
                 IsFavorite = reader.GetBoolean(reader.GetOrdinal("favorite")),
                 DeletedAt = reader.GetDateTime(reader.GetOrdinal("deleted_at")).ToString("O"),
             });
@@ -131,7 +167,12 @@ public static class ConceptMapsRepository
         await using var cmd = Db.DataSource.CreateCommand(
             "UPDATE concept_maps SET deleted_at = NOW() WHERE id = $1 AND deleted_at IS NULL");
         cmd.Parameters.AddWithValue(id);
-        return await cmd.ExecuteNonQueryAsync(ct) > 0;
+        var deleted = await cmd.ExecuteNonQueryAsync(ct) > 0;
+        if (deleted)
+        {
+            await RagRepository.DeleteBySourcePrefixAsync("node", $"{id}:", ct);
+        }
+        return deleted;
     }
 
     public static async Task<bool> RestoreAsync(long id, CancellationToken ct = default)
@@ -154,7 +195,7 @@ public static class ConceptMapsRepository
     public static async Task<bool?> ToggleFavoriteAsync(long id, CancellationToken ct = default)
     {
         await using var cmd = Db.DataSource.CreateCommand(
-            "UPDATE concept_maps SET favorite = NOT favorite WHERE id = $1 RETURNING favorite");
+            "UPDATE concept_maps SET favorite = NOT favorite WHERE id = $1 AND deleted_at IS NULL RETURNING favorite");
         cmd.Parameters.AddWithValue(id);
         var result = await cmd.ExecuteScalarAsync(ct);
         return result is bool favorite ? favorite : null;
@@ -164,7 +205,12 @@ public static class ConceptMapsRepository
     {
         await using var cmd = Db.DataSource.CreateCommand("DELETE FROM concept_maps WHERE id = $1");
         cmd.Parameters.AddWithValue(id);
-        return await cmd.ExecuteNonQueryAsync(ct) > 0;
+        var deleted = await cmd.ExecuteNonQueryAsync(ct) > 0;
+        if (deleted)
+        {
+            await RagRepository.DeleteBySourcePrefixAsync("node", $"{id}:", ct);
+        }
+        return deleted;
     }
 
     public static async Task UpdatePayloadAsync(long conceptMapId, ConceptMapPayload payload, CancellationToken ct = default)

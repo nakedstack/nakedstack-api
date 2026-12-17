@@ -50,10 +50,19 @@ public static class RagRepository
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
-    public static async Task DeleteByPageAsync(string pageId, CancellationToken ct = default)
+
+    /// <summary>Elimina i chunk di una pagina e di tutti i suoi discendenti.</summary>
+    public static async Task DeleteByPageSubtreeAsync(string pageId, CancellationToken ct = default)
     {
         if (!Guid.TryParse(pageId, out var guid)) return;
-        await using var cmd = Db.DataSource.CreateCommand("DELETE FROM rag_chunks WHERE page_id = $1");
+        await using var cmd = Db.DataSource.CreateCommand("""
+            WITH RECURSIVE subtree AS (
+              SELECT id FROM pages WHERE id = $1
+              UNION ALL
+              SELECT p.id FROM pages p JOIN subtree s ON p.parent_id = s.id
+            )
+            DELETE FROM rag_chunks WHERE page_id IN (SELECT id FROM subtree)
+            """);
         cmd.Parameters.AddWithValue(guid);
         await cmd.ExecuteNonQueryAsync(ct);
     }
@@ -71,10 +80,17 @@ public static class RagRepository
     {
         var result = new List<RagChunk>();
         await using var cmd = Db.DataSource.CreateCommand("""
-            SELECT id, source_type, source_id, page_id, title, content,
-                   1 - (embedding <=> $1::vector) AS score
-            FROM rag_chunks
-            ORDER BY embedding <=> $1::vector
+            SELECT c.id, c.source_type, c.source_id, c.page_id, c.title, c.content,
+                   1 - (c.embedding <=> $1::vector) AS score
+            FROM rag_chunks c
+            LEFT JOIN pages p ON p.id = c.page_id
+            LEFT JOIN concept_maps cm ON c.source_type = 'node' AND cm.id::text = split_part(c.source_id, ':', 1)
+            WHERE (c.page_id IS NULL OR (p.id IS NOT NULL AND p.deleted_at IS NULL))
+              AND (c.source_type <> 'node' OR (cm.id IS NOT NULL AND cm.deleted_at IS NULL AND cm.version = (
+                 SELECT MAX(cm2.version) FROM concept_maps cm2
+                 WHERE cm2.topic_id = cm.topic_id AND cm2.language = cm.language AND cm2.deleted_at IS NULL
+              )))
+            ORDER BY c.embedding <=> $1::vector
             LIMIT $2
             """);
         cmd.Parameters.AddWithValue(ToVectorLiteral(queryEmbedding));
@@ -94,6 +110,100 @@ public static class RagRepository
             });
         }
         return result;
+    }
+
+    /// <summary>Elenco dei contenuti indicizzati nella memoria vettoriale, con la pagina collegata.</summary>
+    public static async Task<List<RagMemoryItem>> ListMemoryAsync(string? sourceType, int limit, int offset, CancellationToken ct = default)
+    {
+        var result = new List<RagMemoryItem>();
+        await using var cmd = Db.DataSource.CreateCommand("""
+            SELECT c.id, c.source_type, c.source_id, c.page_id, c.title, c.content, c.created_at, c.updated_at,
+                   p.title AS page_title, p.deleted_at AS page_deleted_at
+            FROM rag_chunks c
+            LEFT JOIN pages p ON p.id = c.page_id
+            WHERE ($1 = '' OR c.source_type = $1)
+            ORDER BY c.updated_at DESC
+            LIMIT $2 OFFSET $3
+            """);
+        cmd.Parameters.AddWithValue(sourceType ?? string.Empty);
+        cmd.Parameters.AddWithValue(Math.Clamp(limit, 1, 500));
+        cmd.Parameters.AddWithValue(Math.Max(0, offset));
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            result.Add(ReadMemoryItem(reader));
+        }
+        return result;
+    }
+
+    /// <summary>Legge un singolo contenuto della memoria vettoriale per id.</summary>
+    public static async Task<RagMemoryItem?> GetMemoryItemAsync(long id, CancellationToken ct = default)
+    {
+        await using var cmd = Db.DataSource.CreateCommand("""
+            SELECT c.id, c.source_type, c.source_id, c.page_id, c.title, c.content, c.created_at, c.updated_at,
+                   p.title AS page_title, p.deleted_at AS page_deleted_at
+            FROM rag_chunks c
+            LEFT JOIN pages p ON p.id = c.page_id
+            WHERE c.id = $1
+            """);
+        cmd.Parameters.AddWithValue(id);
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        return await reader.ReadAsync(ct) ? ReadMemoryItem(reader) : null;
+    }
+
+    private static RagMemoryItem ReadMemoryItem(Npgsql.NpgsqlDataReader reader) => new()
+    {
+        Id = reader.Long("id"),
+        SourceType = reader.Str("source_type"),
+        SourceId = reader.Str("source_id"),
+        PageId = reader.NullableUuid("page_id")?.ToString(),
+        PageTitle = reader.NullableStr("page_title"),
+        PageDeleted = reader.NullableTimestampMs("page_deleted_at") is not null,
+        Title = reader.Str("title"),
+        Content = reader.Str("content"),
+        CreatedAt = reader.GetDateTime(reader.GetOrdinal("created_at")).ToString("O"),
+        UpdatedAt = reader.GetDateTime(reader.GetOrdinal("updated_at")).ToString("O"),
+    };
+
+    public static async Task<long> CountMemoryAsync(string? sourceType, CancellationToken ct = default)
+    {
+        await using var cmd = Db.DataSource.CreateCommand(
+            "SELECT COUNT(*) FROM rag_chunks WHERE ($1 = '' OR source_type = $1)");
+        cmd.Parameters.AddWithValue(sourceType ?? string.Empty);
+        var result = await cmd.ExecuteScalarAsync(ct);
+        return result is long count ? count : 0;
+    }
+
+    public static async Task<bool> DeleteChunkAsync(long id, CancellationToken ct = default)
+    {
+        await using var cmd = Db.DataSource.CreateCommand("DELETE FROM rag_chunks WHERE id = $1");
+        cmd.Parameters.AddWithValue(id);
+        return await cmd.ExecuteNonQueryAsync(ct) > 0;
+    }
+
+    /// <summary>Elimina i chunk orfani: pagine eliminate o mancanti e descrizioni di mappe eliminate o mancanti.</summary>
+    public static async Task<int> DeleteOrphansAsync(CancellationToken ct = default)
+    {
+        await using var cmd = Db.DataSource.CreateCommand("""
+            DELETE FROM rag_chunks AS c
+            WHERE
+              (c.page_id IS NOT NULL AND NOT EXISTS (
+                 SELECT 1 FROM pages p WHERE p.id = c.page_id AND p.deleted_at IS NULL
+              ))
+              OR
+              (c.source_type = 'page' AND c.page_id IS NULL)
+              OR
+              (c.source_type = 'node' AND NOT EXISTS (
+                 SELECT 1 FROM concept_maps cm
+                 WHERE cm.id::text = split_part(c.source_id, ':', 1)
+                   AND cm.deleted_at IS NULL
+                   AND cm.version = (
+                     SELECT MAX(cm2.version) FROM concept_maps cm2
+                     WHERE cm2.topic_id = cm.topic_id AND cm2.language = cm.language AND cm2.deleted_at IS NULL
+                   )
+              ))
+            """);
+        return await cmd.ExecuteNonQueryAsync(ct);
     }
 
     public static async Task<(long Chunks, long Pages)> StatsAsync(CancellationToken ct = default)

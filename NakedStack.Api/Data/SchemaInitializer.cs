@@ -7,9 +7,9 @@ public static class SchemaInitializer
 {
     private static readonly Dictionary<string, string[]> ExpectedTables = new()
     {
-        ["pages"] = new[] { "id", "title", "parent_id", "icon", "cover", "is_favorite", "created_at", "updated_at", "deleted_at" },
+        ["pages"] = new[] { "id", "title", "kind", "parent_id", "icon", "cover", "is_favorite", "created_at", "updated_at", "deleted_at" },
         ["blocks"] = new[] { "id", "page_id", "parent_block_id", "type", "content", "position", "created_at", "updated_at" },
-        ["concept_maps"] = new[] { "id", "topic_id", "language", "version", "payload", "favorite", "deleted_at", "created_at" },
+        ["concept_maps"] = new[] { "id", "topic_id", "language", "version", "payload", "favorite", "parent_page_id", "deleted_at", "created_at" },
         ["node_descriptions"] = new[] { "id", "concept_map_id", "node_id", "version", "node_label", "node_group", "description", "created_at" },
     };
 
@@ -38,6 +38,40 @@ public static class SchemaInitializer
             """, connection))
         {
             await migration.ExecuteNonQueryAsync(ct);
+        }
+
+        // Migrazione additiva: aggiunge kind (page/folder) alle pagine esistenti.
+        await using (var pageKindMigration = new NpgsqlCommand("""
+            DO $$ BEGIN
+              IF EXISTS (
+                SELECT 1 FROM information_schema.tables WHERE table_name = 'pages'
+              ) AND NOT EXISTS (
+                SELECT 1 FROM information_schema.columns
+                WHERE table_name = 'pages' AND column_name = 'kind'
+              ) THEN
+                ALTER TABLE pages ADD COLUMN kind TEXT NOT NULL DEFAULT 'page';
+              END IF;
+            END $$;
+            """, connection))
+        {
+            await pageKindMigration.ExecuteNonQueryAsync(ct);
+        }
+
+        // Migrazione additiva: aggiunge parent_page_id alle mappe concettuali esistenti.
+        await using (var mapParentMigration = new NpgsqlCommand("""
+            DO $$ BEGIN
+              IF EXISTS (
+                SELECT 1 FROM information_schema.tables WHERE table_name = 'concept_maps'
+              ) AND NOT EXISTS (
+                SELECT 1 FROM information_schema.columns
+                WHERE table_name = 'concept_maps' AND column_name = 'parent_page_id'
+              ) THEN
+                ALTER TABLE concept_maps ADD COLUMN parent_page_id UUID REFERENCES pages(id) ON DELETE SET NULL;
+              END IF;
+            END $$;
+            """, connection))
+        {
+            await mapParentMigration.ExecuteNonQueryAsync(ct);
         }
 
         // Migrazione additiva: aggiunge favorite alle mappe concettuali esistenti.
@@ -83,6 +117,7 @@ public static class SchemaInitializer
             CREATE TABLE IF NOT EXISTS pages (
               id          UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
               title       TEXT        NOT NULL DEFAULT 'Untitled',
+              kind        TEXT        NOT NULL DEFAULT 'page',
               parent_id   UUID        REFERENCES pages(id) ON DELETE SET NULL,
               icon        TEXT,
               cover       TEXT,
@@ -109,16 +144,18 @@ public static class SchemaInitializer
             CREATE INDEX IF NOT EXISTS idx_blocks_position ON blocks(page_id, position);
 
             CREATE TABLE IF NOT EXISTS concept_maps (
-              id         BIGSERIAL   PRIMARY KEY,
-              topic_id   TEXT        NOT NULL,
-              language   TEXT        NOT NULL DEFAULT 'it',
-              version    INT         NOT NULL DEFAULT 1,
-              payload    JSONB       NOT NULL,
-              created_at TIMESTAMPTZ DEFAULT NOW(),
+              id             BIGSERIAL   PRIMARY KEY,
+              topic_id       TEXT        NOT NULL,
+              language       TEXT        NOT NULL DEFAULT 'it',
+              version        INT         NOT NULL DEFAULT 1,
+              payload        JSONB       NOT NULL,
+              parent_page_id UUID        REFERENCES pages(id) ON DELETE SET NULL,
+              created_at     TIMESTAMPTZ DEFAULT NOW(),
               UNIQUE (topic_id, language, version)
             );
 
             CREATE INDEX IF NOT EXISTS idx_concept_maps_created_at ON concept_maps(created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_concept_maps_parent ON concept_maps(parent_page_id);
 
             CREATE TABLE IF NOT EXISTS node_descriptions (
               id             BIGSERIAL PRIMARY KEY,

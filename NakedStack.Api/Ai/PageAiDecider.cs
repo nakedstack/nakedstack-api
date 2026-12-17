@@ -1,3 +1,5 @@
+using System.Text;
+using NakedStack.Api.Agents;
 using NakedStack.Api.Data;
 using NakedStack.Contracts.Ai;
 using NakedStack.Contracts.Pages;
@@ -14,17 +16,24 @@ namespace NakedStack.Api.Ai;
 public sealed class PageAiDecider
 {
     private readonly JevClient _jev;
+    private readonly PagePlacementDecider _placement;
     private readonly ILogger<PageAiDecider> _logger;
 
-    public PageAiDecider(JevClient jev, ILogger<PageAiDecider> logger)
+    public PageAiDecider(JevClient jev, PagePlacementDecider placement, ILogger<PageAiDecider> logger)
     {
         _jev = jev;
+        _placement = placement;
         _logger = logger;
     }
 
     public async Task<AiDecision> DecideAsync(Page page, List<Block> blocks, string message, CancellationToken ct = default)
     {
         var pages = await PagesRepository.GetPagesAsync(ct);
+        return await DecideAsync(page, blocks, pages, message, ct);
+    }
+
+    public async Task<AiDecision> DecideAsync(Page page, List<Block> blocks, List<Page> pages, string message, CancellationToken ct = default)
+    {
         var state = BuildState(page, blocks, pages, message);
 
         try
@@ -48,22 +57,10 @@ public sealed class PageAiDecider
             // 2. Se serve una nuova pagina, JEV sceglie dove collocarla nell'albero.
             if (action == AiActions.Generate && pages.Count > 0)
             {
-                var criteria = new Dictionary<string, string> { ["root"] = "la nuova pagina e un argomento principale, senza una pagina genitore pertinente" };
-                var byKey = new Dictionary<string, Page>();
-                for (var i = 0; i < pages.Count; i++)
-                {
-                    var key = $"p{i}";
-                    byKey[key] = pages[i];
-                    criteria[key] = $"la nuova pagina e un approfondimento o sottotema della pagina \"{pages[i].Title}\"";
-                }
-
-                var (parentKey, _) = await _jev.ChoiceAsync(state, "Dove va collocata la nuova pagina nell'organizzazione per argomenti?", criteria, ct);
-                // Se JEV non sceglie un genitore valido, la nuova pagina va in radice.
-                if (byKey.TryGetValue(parentKey, out var parent))
-                {
-                    decision.ParentPageId = parent.Id;
-                    decision.ParentPageTitle = parent.Title;
-                }
+                var (parentId, parentTitle) = await _placement.ChooseParentAsync(
+                    state, pages, "Dove va collocata la nuova pagina nell'organizzazione per argomenti?", ct);
+                decision.ParentPageId = parentId;
+                decision.ParentPageTitle = parentTitle;
             }
 
             return decision;
@@ -87,10 +84,11 @@ public sealed class PageAiDecider
         return new AiDecision { Action = isQuestion ? AiActions.Chat : AiActions.Append, Reason = "Regola di riserva" };
     }
 
-    private static string BuildState(Page page, List<Block> blocks, List<Page> pages, string message)
+    /// <summary>Stato testuale per JEV: pagina corrente, contenuto, albero delle pagine e richiesta.</summary>
+    public static string BuildState(Page page, List<Block> blocks, List<Page> pages, string message)
     {
-        var sb = new System.Text.StringBuilder();
-        sb.AppendLine($"Pagina corrente: \"{page.Title}\"");
+        var sb = new StringBuilder();
+        sb.AppendLine($"Pagina corrente: \"{page.Title}\" (tipo: {page.Kind})");
         sb.AppendLine("Contenuto della pagina corrente:");
         sb.AppendLine(BlockPrompts.SerializeBlocksForAi(blocks));
         sb.AppendLine();

@@ -1,13 +1,14 @@
+using NakedStack.Api.Agents;
 using NakedStack.Api.Ai;
 using NakedStack.Api.Data;
 using NakedStack.Api.Rag;
 using NakedStack.Api.Rendering;
+using NakedStack.Api.Skills;
 using NakedStack.Contracts.Ai;
 using NakedStack.Contracts.Chat;
 using NakedStack.Contracts.ConceptMap;
 using NakedStack.Contracts.Legacy;
 using NakedStack.Contracts.Pages;
-using NakedStack.Contracts.Rag;
 
 namespace NakedStack.Api.Endpoints;
 
@@ -16,8 +17,8 @@ public static class AiEndpoints
 {
     public static void MapAiEndpoints(this WebApplication app)
     {
-        // Pannello AI della pagina. JEV decide l'operazione: chat, append, rewrite o generate (nuova pagina).
-        app.MapPost("/api/pages/{id}/ai", async (string id, PageAiRequest body, LlmClient client, PageAiDecider decider, RagService rag, CancellationToken ct) =>
+        // Pannello AI della pagina: lo Scrittore decide con JEV l'operazione (chat, append, rewrite o generate).
+        app.MapPost("/api/pages/{id}/ai", async (string id, PageAiRequest body, WriterAgent writer, DetailLevelDecider detailLevel, CancellationToken ct) =>
         {
             if (string.IsNullOrWhiteSpace(body.Message)) return ApiResults.BadRequest("message is required");
 
@@ -25,73 +26,70 @@ public static class AiEndpoints
             if (page is null) return ApiResults.NotFound("Page not found");
             var blocks = await BlocksRepository.GetBlocksAsync(id, ct);
 
-            // JEV decide sempre l'operazione (la UI non espone piu la scelta manuale).
-            var decision = await decider.DecideAsync(page, blocks, body.Message, ct);
-            var action = decision.Action;
-
-            var systemPrompt = action == AiActions.Generate
-                ? BlockPrompts.BuildNewPagePrompt(body.Language, body.DetailLevel, page.Title, blocks, decision.ParentPageTitle)
-                : BlockPrompts.BuildPrompt(action, body.Language, body.DetailLevel, page.Title, blocks);
-
-            // RAG: recupera dalla memoria vettoriale i passaggi pertinenti alla richiesta.
-            var (_, ragContext) = await rag.RetrieveContextAsync(body.Message, 5, ct);
-            if (ragContext.Length > 0)
+            var context = new AgentContext
             {
-                systemPrompt += $"\n\n{ragContext}";
-            }
+                Message = body.Message,
+                History = body.History,
+                Language = body.Language,
+                DetailLevel = body.DetailLevel,
+                Page = page,
+                Blocks = blocks,
+            };
 
-            var messages = new List<LlmClient.Message> { new("system", systemPrompt) };
-            messages.AddRange(body.History.Select(m => new LlmClient.Message(m.Role, m.Content)));
-            messages.Add(new LlmClient.Message("user", body.Message));
-
-            var raw = await client.CompleteAsync(messages, new LlmClient.CompletionOptions
+            await detailLevel.ApplyAsync(context, ct);
+            var result = await writer.HandleAsync(context, ct);
+            return Results.Ok(new AiPageResponse
             {
-                Temperature = action == AiActions.Chat ? 0.7 : 0.4,
-                MaxTokens = 4096,
-                Role = LlmRoles.Chat,
-            }, ct);
-
-            var response = BlockPrompts.ParseResponse(raw);
-            response.DecidedAction = action;
-            response.Decision = decision;
-            if (action == AiActions.Generate)
-            {
-                response.PageTitle = string.IsNullOrWhiteSpace(response.PageTitle) ? page.Title : response.PageTitle!.Trim();
-            }
-            // Gli alias b1, b2, ... usati dal modello diventano gli id reali dei blocchi esistenti.
-            BlockPrompts.ResolveAliases(response.BlockOps, blocks);
-            response.HasBlockChanges = response.BlockOps.Count > 0 && response.BlockOps.Any(op => op.Blocks.Count > 0);
-            response.Preview = BuildPreview(blocks, response.BlockOps, action, response.PageTitle);
-            return Results.Ok(response);
+                Reply = result.Reply,
+                BlockOps = result.BlockOps,
+                HasBlockChanges = result.HasBlockChanges,
+                Preview = result.Preview,
+                DecidedAction = result.Decision?.Action,
+                Decision = result.Decision,
+                PageTitle = result.PageTitle,
+            });
         });
 
-        // Applica le operazioni proposte dall'AI. Se la decisione prevede una nuova pagina, la crea
-        // (sotto la pagina genitore scelta da JEV) e vi inserisce i blocchi.
-        app.MapPost("/api/pages/{id}/ai/apply", async (string id, ApplyAiOpsRequest body, RagService rag, CancellationToken ct) =>
+        // Applica le operazioni proposte dall'AI tramite le skill della biblioteca.
+        app.MapPost("/api/pages/{id}/ai/apply", async (string id, ApplyAiOpsRequest body, CreatePageSkill createPage, UpdatePageSkill updatePage, CancellationToken ct) =>
         {
             if (string.IsNullOrWhiteSpace(id) || !Guid.TryParse(id, out _))
                 return ApiResults.BadRequest("page id is required");
             if (body.BlockOps is null || body.BlockOps.Count == 0)
                 return ApiResults.BadRequest("block_ops are required");
 
-            var targetPageId = id;
+            var currentPage = await PagesRepository.GetPageAsync(id, ct);
+            if (currentPage is null) return ApiResults.NotFound("Page not found");
+
+            string targetPageId;
             var pageCreated = false;
 
             if (body.Decision?.Action == AiActions.Generate)
             {
                 var title = string.IsNullOrWhiteSpace(body.Decision.NewPageTitle) ? "Nuova pagina" : body.Decision.NewPageTitle!.Trim();
-                var created = await PagesRepository.CreatePageAsync(new CreatePageRequest
+                var drafts = body.BlockOps.SelectMany(op => op.Blocks).ToList();
+                var created = await createPage.ExecuteAsync(new SkillContext
                 {
                     Title = title,
                     ParentId = body.Decision.ParentPageId,
+                    Blocks = drafts,
                 }, ct);
-                targetPageId = created.Id;
+                if (!created.Success || created.PageId is null) return ApiResults.Error(created.Message);
+                targetPageId = created.PageId;
                 pageCreated = true;
             }
+            else
+            {
+                var updated = await updatePage.ExecuteAsync(new SkillContext
+                {
+                    PageId = id,
+                    BlockOps = body.BlockOps,
+                }, ct);
+                if (!updated.Success) return ApiResults.Error(updated.Message);
+                targetPageId = id;
+            }
 
-            var all = await BlocksRepository.ApplyOpsAsync(targetPageId, body.BlockOps, ct);
-            await rag.IndexPageSafeAsync(targetPageId);
-
+            var all = await BlocksRepository.GetBlocksAsync(targetPageId, ct);
             var (tree, favorites) = await PagesRepository.GetTreeAndFavoritesAsync(ct);
             return Results.Ok(new ApplyAiResponse
             {
@@ -111,7 +109,8 @@ public static class AiEndpoints
                 return ApiResults.BadRequest("block_id and selected_text are required");
 
             var page = await PagesRepository.GetPageAsync(id, ct);
-            var systemPrompt = BlockPrompts.BuildRewriteSelectionPrompt("it", "base", page?.Title ?? string.Empty);
+            if (page is null) return ApiResults.NotFound("Page not found");
+            var systemPrompt = BlockPrompts.BuildRewriteSelectionPrompt("it", "base", page.Title);
             var instruction = body.Action switch
             {
                 "improve" => "Migliora questo testo: mantieni il significato ma rendi la scrittura più chiara e precisa.",
@@ -133,44 +132,50 @@ public static class AiEndpoints
             return Results.Ok(new InlineAiResponse { Text = text });
         });
 
-        // Chat sulla pagina: contesto pagina + conoscenza recuperata dalla memoria vettoriale.
-        app.MapPost("/api/pages/{id}/chat", async (string id, PageChatRequest body, LlmClient client, RagService rag, CancellationToken ct) =>
+        // Chat sulla pagina: il Tutor usa il contenuto della pagina e la memoria vettoriale.
+        app.MapPost("/api/pages/{id}/chat", async (string id, PageChatRequest body, TutorAgent tutor, DetailLevelDecider detailLevel, CancellationToken ct) =>
         {
             if (string.IsNullOrWhiteSpace(body.Message)) return ApiResults.BadRequest("message is required");
 
-            var (sources, ragContext) = await rag.RetrieveContextAsync(body.Message, 5, ct);
-            var context = $"Page: \"{body.PageTitle}\" (id: {id})";
-            if (ragContext.Length > 0) context += $"\n\n{ragContext}";
-            var systemPrompt = Prompts.BuildChatSystemPrompt(body.Language, body.DetailLevel, context);
+            var page = await PagesRepository.GetPageAsync(id, ct);
+            if (page is null) return ApiResults.NotFound("Page not found");
+            var blocks = await BlocksRepository.GetBlocksAsync(id, ct);
 
-            var messages = new List<LlmClient.Message> { new("system", systemPrompt) };
-            messages.AddRange(body.History.Select(m => new LlmClient.Message(m.Role, m.Content)));
-            messages.Add(new LlmClient.Message("user", body.Message));
+            var context = new AgentContext
+            {
+                Message = body.Message,
+                History = body.History,
+                Language = body.Language,
+                DetailLevel = body.DetailLevel,
+                Page = page,
+                Blocks = blocks,
+            };
 
-            var reply = await client.CompleteAsync(messages, new LlmClient.CompletionOptions { Temperature = 0.7, MaxTokens = 2048 }, ct);
-            await rag.IndexChatAnswerSafeAsync(id, body.Message, reply);
-            return Results.Ok(new PageChatResponse { Reply = reply, ReplyBlocks = MarkdownRenderer.RenderDocument(reply), Sources = sources });
+            await detailLevel.ApplyAsync(context, ct);
+            var result = await tutor.HandleAsync(context, ct);
+            return Results.Ok(new PageChatResponse { Reply = result.Reply, ReplyBlocks = result.ReplyBlocks, Sources = result.Sources });
         });
 
         app.MapPost("/api/pages/{id}/enrich", () =>
             ApiResults.Gone("Gone. Use POST /api/pages/[id]/ai with action=append instead."));
 
-        // Chat libera: contesto esplicito + conoscenza recuperata dalla memoria vettoriale.
-        app.MapPost("/api/chat", async (ChatRequest body, LlmClient client, RagService rag, CancellationToken ct) =>
+        // Chat libera: il Ricercatore usa il contesto esplicito e la memoria vettoriale.
+        app.MapPost("/api/chat", async (ChatRequest body, ResearcherAgent researcher, DetailLevelDecider detailLevel, CancellationToken ct) =>
         {
             if (string.IsNullOrWhiteSpace(body.Question)) return ApiResults.BadRequest("Question is required");
 
-            var (sources, ragContext) = await rag.RetrieveContextAsync(body.Question, 5, ct);
-            var context = string.Join("\n\n", new[] { body.Context ?? string.Empty, ragContext }.Where(s => s.Length > 0));
-            var systemPrompt = Prompts.BuildChatSystemPrompt(body.Language, body.DetailLevel, context);
+            var context = new AgentContext
+            {
+                Message = body.Question,
+                History = body.History,
+                Language = body.Language,
+                DetailLevel = body.DetailLevel,
+                ExtraContext = body.Context,
+            };
 
-            var messages = new List<LlmClient.Message> { new("system", systemPrompt) };
-            messages.AddRange(body.History.Select(m => new LlmClient.Message(m.Role, m.Content)));
-            messages.Add(new LlmClient.Message("user", body.Question));
-
-            var answer = await client.CompleteAsync(messages, new LlmClient.CompletionOptions { Temperature = 0.7, MaxTokens = 2048 }, ct);
-            await rag.IndexChatAnswerSafeAsync(null, body.Question, answer);
-            return Results.Ok(new ChatResponse { Question = body.Question, Answer = answer, AnswerBlocks = MarkdownRenderer.RenderDocument(answer), Sources = sources });
+            await detailLevel.ApplyAsync(context, ct);
+            var result = await researcher.HandleAsync(context, ct);
+            return Results.Ok(new ChatResponse { Question = body.Question, Answer = result.Reply, AnswerBlocks = result.ReplyBlocks, Sources = result.Sources });
         });
 
         // Ricerca: la risposta viene indicizzata nella memoria vettoriale come conoscenza acquisita.
@@ -349,92 +354,5 @@ public static class AiEndpoints
             await rag.IndexChatAnswerSafeAsync(null, $"{node.Label}: {body.Message}", reply);
             return Results.Ok(new NodeChatResponse { Reply = reply, ReplyBlocks = MarkdownRenderer.RenderDocument(reply), Sources = sources });
         });
-    }
-
-    /// <summary>
-    /// Anteprima pronta alla UI: la pagina completa come sara dopo l'apply, con ogni blocco
-    /// marcato come invariato, aggiunto o modificato. Le aggiunte possono stare in qualsiasi punto.
-    /// </summary>
-    private static AiPreview? BuildPreview(List<Block> existingBlocks, List<AiBlockOp> ops, string action, string? pageTitle)
-    {
-        if (ops.Count == 0 || !ops.Any(op => op.Blocks.Count > 0)) return null;
-
-        var result = new List<AiPreviewBlock>();
-        if (action != AiActions.Generate)
-        {
-            foreach (var block in existingBlocks.OrderBy(b => b.Position))
-            {
-                result.Add(new AiPreviewBlock
-                {
-                    Id = block.Id,
-                    Type = block.Type,
-                    Content = block.Content,
-                    Text = block.Text,
-                    Change = AiPreviewChanges.Unchanged,
-                });
-            }
-        }
-
-        foreach (var op in ops)
-        {
-            if (op.Blocks is null || op.Blocks.Count == 0) continue;
-
-            if (op.Type == AiBlockOpTypes.ReplaceAll)
-            {
-                result.Clear();
-                result.AddRange(op.Blocks.Select(ToAdded));
-                continue;
-            }
-
-            if (op.Type == AiBlockOpTypes.UpdateBlock)
-            {
-                var index = result.FindIndex(b => b.Id == op.BlockId);
-                if (index < 0) continue;
-                var current = result[index];
-                var draft = op.Blocks[0];
-                var merged = BlocksRepository.MergeContent(current.Content, BlocksRepository.NormalizeDraft(draft));
-                result[index] = new AiPreviewBlock
-                {
-                    Id = current.Id,
-                    Type = current.Type,
-                    Content = merged,
-                    Text = string.Concat(merged.RichText?.Select(s => s.Text) ?? Enumerable.Empty<string>()),
-                    Change = AiPreviewChanges.Modified,
-                };
-                continue;
-            }
-
-            if (op.Type == AiBlockOpTypes.InsertAfter && op.AfterId is not null)
-            {
-                var index = result.FindIndex(b => b.Id == op.AfterId);
-                if (index >= 0)
-                {
-                    result.InsertRange(index + 1, op.Blocks.Select(ToAdded));
-                    continue;
-                }
-            }
-
-            result.AddRange(op.Blocks.Select(ToAdded));
-        }
-
-        return new AiPreview
-        {
-            Action = action,
-            Title = action == AiActions.Generate ? pageTitle : null,
-            Blocks = result,
-        };
-    }
-
-    private static AiPreviewBlock ToAdded(BlockDraft draft)
-    {
-        var content = BlocksRepository.NormalizeDraft(draft);
-        return new AiPreviewBlock
-        {
-            Id = null,
-            Type = draft.Type,
-            Content = content,
-            Text = string.Concat(content.RichText?.Select(s => s.Text) ?? Enumerable.Empty<string>()),
-            Change = AiPreviewChanges.Added,
-        };
     }
 }

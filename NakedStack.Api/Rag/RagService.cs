@@ -37,14 +37,15 @@ public sealed class RagService
         var page = await PagesRepository.GetPageAsync(pageId, ct);
         if (page is null)
         {
-            await RagRepository.DeleteByPageAsync(pageId, ct);
+            await RagRepository.DeleteBySourcePrefixAsync("page", $"{pageId}:", ct);
             return 0;
         }
 
         var blocks = await BlocksRepository.GetBlocksAsync(pageId, ct);
         var chunks = BuildPageChunks(page.Title, blocks);
 
-        await RagRepository.DeleteByPageAsync(pageId, ct);
+        // Elimina solo i chunk della pagina, senza toccare chat e informazioni collegate alla pagina.
+        await RagRepository.DeleteBySourcePrefixAsync("page", $"{pageId}:", ct);
         var indexed = 0;
         for (var i = 0; i < chunks.Count; i++)
         {
@@ -77,6 +78,18 @@ public sealed class RagService
         {
             var embedding = await _embeddings.EmbedAsync(parts[i], ct);
             await RagRepository.UpsertChunkAsync("chat", $"{Guid.NewGuid()}:{i}", pageId, question, parts[i], embedding, ct);
+        }
+    }
+
+    /// <summary>Indicizza un'informazione fornita dall'utente come conoscenza acquisita.</summary>
+    public async Task IndexMemoryAsync(string? pageId, string content, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(content)) return;
+        var parts = SplitText(content, MaxChunkChars);
+        for (var i = 0; i < parts.Count; i++)
+        {
+            var embedding = await _embeddings.EmbedAsync(parts[i], ct);
+            await RagRepository.UpsertChunkAsync("memory", $"{Guid.NewGuid()}:{i}", pageId, "Informazione dell'utente", parts[i], embedding, ct);
         }
     }
 
@@ -132,6 +145,19 @@ public sealed class RagService
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Indicizzazione RAG fallita per una risposta chat");
+        }
+    }
+
+    /// <summary>Indicizza un'informazione dell'utente ignorando gli errori.</summary>
+    public async Task IndexMemorySafeAsync(string? pageId, string content)
+    {
+        try
+        {
+            await IndexMemoryAsync(pageId, content);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Indicizzazione RAG fallita per un'informazione dell'utente");
         }
     }
 

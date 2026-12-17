@@ -118,8 +118,10 @@ public static class Prompts
 
             REGOLE:
             - Scrivi SOLO il titolo, nient'altro.
-            - Massimo 8 parole.
-            - Deve essere descrittivo, chiaro e utile per ritrovare l'argomento in futuro.
+            - Massimo 6 parole.
+            - Deve essere un nome o una frase breve che riassume l'argomento (es. "Rust", "Basi di Docker").
+            - Non iniziare con "Riprendiamo l'argomento" o simili.
+            - Non usare la forma di domanda.
             - Non usare virgolette, asterischi o markup.
             - Lingua: italiano.
             """;
