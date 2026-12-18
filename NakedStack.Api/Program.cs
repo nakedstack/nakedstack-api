@@ -34,6 +34,7 @@ builder.Services.AddTransient<PageTopicMatcher>();
 builder.Services.AddTransient<ContentProfileService>();
 builder.Services.AddTransient<DetailLevelDecider>();
 builder.Services.AddTransient<MessageIntentDecider>();
+builder.Services.AddTransient<TopicScopeDecider>();
 builder.Services.AddTransient<PageAiDecider>();
 builder.Services.AddTransient<ConceptMapGenerator>();
 builder.Services.AddTransient<SearchLibrarySkill>();

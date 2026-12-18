@@ -51,8 +51,9 @@ Altri componenti:
 
 - `IAgent` — contratto di un agente (`Info`, `RequiresPage`, `HandleAsync`).
 - `AgentRegistry` — catalogo degli agenti registrati come `IAgent`.
-- `AgentRouter` — classifica l'intento con JEV, applica i predicati (argomento, chiarimenti, ripresa) e sceglie l'agente.
+- `AgentRouter` — classifica l'intento con JEV, applica i predicati (argomento, pertinenza alla pagina, chiarimenti, ripresa) e sceglie l'agente.
 - `MessageIntentDecider` — classifica ogni messaggio in `greeting`, `request`, `question`, `answer`, `insult`, `other`.
+- `TopicScopeDecider` — decide con JEV se il messaggio e fuori tema rispetto alla pagina aperta e se creare una pagina dedicata; in tal caso la pagina aperta viene dimenticata e i suoi chunk esclusi dalla ricerca.
 - `DetailLevelDecider` — decide con JEV il livello di dettaglio (`base`, `intermedio`, `avanzato`).
 - `PagePlacementDecider` — decide con JEV dove collocare pagine, cartelle e grafici.
 - `PageTopicMatcher` — trova una pagina esistente sullo stesso argomento verificando con JEV la pertinenza del candidato e confrontando il titolo.

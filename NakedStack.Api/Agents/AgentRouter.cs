@@ -14,17 +14,20 @@ public sealed class AgentRouter
     private readonly JevClient _jev;
     private readonly AgentRegistry _registry;
     private readonly MessageIntentDecider _intentDecider;
+    private readonly TopicScopeDecider _topicScope;
     private readonly ILogger<AgentRouter> _logger;
 
     public AgentRouter(
         JevClient jev,
         AgentRegistry registry,
         MessageIntentDecider intentDecider,
+        TopicScopeDecider topicScope,
         ILogger<AgentRouter> logger)
     {
         _jev = jev;
         _registry = registry;
         _intentDecider = intentDecider;
+        _topicScope = topicScope;
         _logger = logger;
     }
 
@@ -62,9 +65,27 @@ public sealed class AgentRouter
             if (librarian is not null) return ReturnAgent(context, librarian, routeSw);
         }
 
+        // 5. Pertinenza alla pagina aperta: se il messaggio parla di un altro argomento,
+        //    JEV decide se creare una pagina dedicata e il contesto della pagina viene dimenticato.
+        if (context.HasPage && !context.AnsweringQuestion && string.IsNullOrWhiteSpace(context.MemoryContext))
+        {
+            var scope = await _topicScope.DecideAsync(context, ct);
+            if (scope.IsOffTopic)
+            {
+                context.ForgottenPageId = context.Page?.Id;
+                context.ForgetPage();
+                context.AnswerOnly = !scope.CreateNewPage;
+                if (context.AnswerOnly)
+                {
+                    var researcher = _registry.Find("researcher");
+                    if (researcher is not null) return ReturnAgent(context, researcher, routeSw);
+                }
+            }
+        }
+
         var state = BuildState(context);
 
-        // 5. Senza pagina aperta, se l'utente non indica un argomento concreto, il Bibliotecario chiede di cosa parlare.
+        // 6. Senza pagina aperta, se l'utente non indica un argomento concreto, il Bibliotecario chiede di cosa parlare.
         if (!context.HasPage)
         {
             try
@@ -89,7 +110,7 @@ public sealed class AgentRouter
             }
         }
 
-        // 6. Chiarimenti: se la richiesta e ambigua o incompleta, il Clarificatore fa una domanda con opzioni.
+        // 7. Chiarimenti: se la richiesta e ambigua o incompleta, il Clarificatore fa una domanda con opzioni.
         try
         {
             var clarificationSw = Stopwatch.StartNew();
@@ -111,7 +132,7 @@ public sealed class AgentRouter
             _logger.LogWarning(ex, "Predicato di chiarimento JEV fallito, continuo con la scelta dell'agente");
         }
 
-        // 7. Ripresa: se l'utente sta riprendendo un contenuto dalla memoria, JEV decide se usare l'agente di ripresa.
+        // 8. Ripresa: se l'utente sta riprendendo un contenuto dalla memoria, JEV decide se usare l'agente di ripresa.
         if (!string.IsNullOrWhiteSpace(context.MemoryContext))
         {
             try
@@ -136,7 +157,7 @@ public sealed class AgentRouter
             }
         }
 
-        // 8. Scelta dell'agente specializzato con JEV.
+        // 9. Scelta dell'agente specializzato con JEV.
         var candidates = _registry.All
             .Where(a => a.Info.Id is not ("clarifier" or "guardian" or "memory" or "librarian"))
             .Where(a => !a.RequiresPage || context.HasPage)

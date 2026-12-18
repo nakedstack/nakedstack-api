@@ -79,7 +79,12 @@ public sealed class WriterAgent : IAgent
         var memoryContext = context.BuildMemoryContext();
         if (memoryContext.Length > 0) systemPrompt += $"\n\n{memoryContext}";
 
-        var (_, ragContext) = await _rag.RetrieveContextAsync(context.Message, 5, ct);
+        var (ragChunks, ragContext) = await _rag.RetrieveContextAsync(context.Message, 5, ct);
+        if (!string.IsNullOrWhiteSpace(context.ForgottenPageId))
+        {
+            ragChunks = ragChunks.Where(c => c.PageId != context.ForgottenPageId).ToList();
+            ragContext = RagService.FormatContext(ragChunks);
+        }
         if (ragContext.Length > 0) systemPrompt += $"\n\n{ragContext}";
 
         var messages = new List<LlmClient.Message> { new("system", systemPrompt) };
