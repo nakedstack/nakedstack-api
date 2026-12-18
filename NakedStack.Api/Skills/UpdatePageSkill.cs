@@ -10,11 +10,13 @@ public sealed class UpdatePageSkill : ILibrarySkill
 {
     private readonly RagService _rag;
     private readonly ContentProfileService _ContentProfiles;
+    private readonly PageLinkService _pageLink;
 
-    public UpdatePageSkill(RagService rag, ContentProfileService ContentProfiles)
+    public UpdatePageSkill(RagService rag, ContentProfileService ContentProfiles, PageLinkService pageLink)
     {
         _rag = rag;
         _ContentProfiles = ContentProfiles;
+        _pageLink = pageLink;
     }
 
     public SkillInfo Info => new()
@@ -31,6 +33,7 @@ public sealed class UpdatePageSkill : ILibrarySkill
 
         var blocks = await BlocksRepository.ApplyOpsAsync(context.PageId, context.BlockOps, ct);
         await _rag.IndexPageSafeAsync(context.PageId);
+        await _pageLink.LinkRelatedPagesAsync(context.PageId, ct);
         await _ContentProfiles.MarkAncestorsStaleAsync(context.PageId, ct);
         return new SkillResult
         {

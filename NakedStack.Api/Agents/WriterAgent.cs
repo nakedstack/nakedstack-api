@@ -63,7 +63,7 @@ public sealed class WriterAgent : IAgent
         var pages = await PagesRepository.GetPagesAsync(ct);
 
         var decisionSw = Stopwatch.StartNew();
-        var decision = await _decider.DecideAsync(page, blocks, pages, context.Message, ct);
+        var decision = await _decider.DecideAsync(context, pages, ct);
         var action = decision.Action;
         context.Trace.AddJev("page_action", "Azione sulla pagina", action, decisionSw.ElapsedMilliseconds);
         if (action == AiActions.Generate)
@@ -72,8 +72,14 @@ public sealed class WriterAgent : IAgent
         }
         context.Trace.AddSkill(action == AiActions.Generate ? _createPage.Info : _updatePage.Info, "anteprima", 0, "proposed");
 
+        var isSeparate = decision.IntegrationAction == IntegrationActions.SeparatePage;
         var systemPrompt = action == AiActions.Generate
-            ? BlockPrompts.BuildNewPagePrompt(context.Language, context.DetailLevel, page.Title, blocks, decision.ParentPageTitle)
+            ? BlockPrompts.BuildNewPagePrompt(
+                context.Language,
+                context.DetailLevel,
+                isSeparate ? "Nessuna pagina aperta" : page.Title,
+                isSeparate ? new List<Block>() : blocks,
+                decision.ParentPageTitle)
             : BlockPrompts.BuildPrompt(action, context.Language, context.DetailLevel, page.Title, blocks);
 
         var memoryContext = context.BuildMemoryContext();
@@ -91,12 +97,13 @@ public sealed class WriterAgent : IAgent
         messages.AddRange(context.History.Select(m => new LlmClient.Message(m.Role, m.Content)));
         messages.Add(new LlmClient.Message("user", context.Message));
 
-        var raw = await _client.CompleteAsync(messages, new LlmClient.CompletionOptions
+        AgentBlockStreaming.EmitStart(context, action, page.Id);
+        var raw = await AgentBlockStreaming.CompleteAsync(_client, context, messages, new LlmClient.CompletionOptions
         {
             Temperature = action == AiActions.Chat ? 0.7 : 0.4,
             MaxTokens = 4096,
             Role = LlmRoles.Chat,
-        }, ct);
+        }, page.Id, ct);
 
         var response = BlockPrompts.ParseResponse(raw);
         response.DecidedAction = action;
@@ -139,12 +146,49 @@ public sealed class WriterAgent : IAgent
         messages.AddRange(context.History.Select(m => new LlmClient.Message(m.Role, m.Content)));
         messages.Add(new LlmClient.Message("user", context.Message));
 
-        var raw = await _client.CompleteAsync(messages, new LlmClient.CompletionOptions
+        var options = new LlmClient.CompletionOptions
         {
             Temperature = 0.4,
             MaxTokens = 4096,
             Role = LlmRoles.Chat,
-        }, ct);
+        };
+        AgentBlockStreaming.EmitStart(context, AiActions.Generate, null);
+
+        string raw;
+        string? earlyPageId = null;
+        if (context.OnBlockStream is not null)
+        {
+            var stream = new PageCreationStream(context, async title =>
+            {
+                var page = await PagesRepository.CreatePageAsync(new CreatePageRequest
+                {
+                    Title = title,
+                    ParentId = parentId,
+                    Kind = PageKinds.Page,
+                }, ct);
+                return page.Id;
+            });
+            var parser = stream.CreateParser(streamReply: false);
+            try
+            {
+                raw = await _client.CompleteStreamingAsync(messages, options, parser.Push, ct);
+                parser.Complete();
+                earlyPageId = await stream.CompleteAsync();
+            }
+            catch
+            {
+                try { earlyPageId = await stream.CompleteAsync(); } catch { /* la pagina potrebbe non esistere */ }
+                if (!string.IsNullOrWhiteSpace(earlyPageId))
+                {
+                    try { await PagesRepository.PermanentDeletePageAsync(earlyPageId, ct); } catch { /* ignora */ }
+                }
+                throw;
+            }
+        }
+        else
+        {
+            raw = await _client.CompleteAsync(messages, options, ct);
+        }
 
         var response = BlockPrompts.ParseResponse(raw);
         var title = string.IsNullOrWhiteSpace(response.PageTitle) ? "Nuova pagina" : response.PageTitle!.Trim();
@@ -153,6 +197,7 @@ public sealed class WriterAgent : IAgent
         var createSw = Stopwatch.StartNew();
         var created = await _createPage.ExecuteAsync(new SkillContext
         {
+            ExistingPageId = earlyPageId,
             Title = title,
             ParentId = parentId,
             Blocks = drafts,

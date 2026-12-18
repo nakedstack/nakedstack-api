@@ -188,8 +188,10 @@ public static class PagesRepository
         cmd.Parameters.AddWithValue(guid);
         await cmd.ExecuteNonQueryAsync(ct);
 
-        // Rimuove dalla memoria vettoriale i contenuti della pagina e dei suoi discendenti.
-        await RagRepository.DeleteByPageSubtreeAsync(id, ct);
+        // Rimuove dalla memoria vettoriale i chunk di pagina della pagina e dei suoi discendenti.
+        // I chunk chat e memory collegati restano per il ripristino e sono esclusi dalla ricerca.
+        await RagRepository.DeletePageChunksBySubtreeAsync(id, ct);
+        await ConceptMapsRepository.SoftDeleteByParentPageSubtreeAsync(id, ct);
     }
 
     public static async Task<List<Page>> GetDeletedPagesAsync(CancellationToken ct = default)
@@ -224,6 +226,7 @@ public static class PagesRepository
             var page = ReadPage(reader);
             if (page.Id == id) restored = page;
         }
+        await ConceptMapsRepository.RestoreByParentPageSubtreeAsync(id, ct);
         return restored;
     }
 
@@ -231,6 +234,11 @@ public static class PagesRepository
     public static async Task PermanentDeletePageAsync(string id, CancellationToken ct = default)
     {
         if (!Guid.TryParse(id, out var guid)) return;
+        var mapIds = await ConceptMapsRepository.GetIdsByParentPageSubtreeAsync(id, ct);
+        if (mapIds.Count > 0)
+        {
+            await ConceptMapsRepository.DeleteByIdsAsync(mapIds, ct);
+        }
         await using var cmd = Db.DataSource.CreateCommand("""
             WITH RECURSIVE subtree AS (
               SELECT id FROM pages WHERE id = $1

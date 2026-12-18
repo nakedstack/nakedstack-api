@@ -3,6 +3,7 @@ using System.Threading.Channels;
 using NakedStack.Api.Agents;
 using NakedStack.Contracts;
 using NakedStack.Contracts.Agents;
+using NakedStack.Contracts.Ai;
 
 namespace NakedStack.Api.Endpoints;
 
@@ -37,22 +38,26 @@ public static class AgentsEndpoints
             http.Response.Headers.CacheControl = "no-cache";
             http.Response.Headers.Connection = "keep-alive";
 
-            var channel = Channel.CreateUnbounded<WorkStep>();
-            var trace = new WorkTrace(step => channel.Writer.TryWrite(step));
+            var channel = Channel.CreateUnbounded<SseEvent>();
+            var trace = new WorkTrace(step => channel.Writer.TryWrite(
+                new SseEvent("step", JsonSerializer.Serialize(step, NakedStackJson.Options))));
+            Action<string> onToken = delta => channel.Writer.TryWrite(
+                new SseEvent("token", JsonSerializer.Serialize(new { delta }, NakedStackJson.Options)));
+            Action<BlockStreamEvent> onBlockStream = evt => channel.Writer.TryWrite(
+                new SseEvent("block", JsonSerializer.Serialize(evt, NakedStackJson.Options)));
 
             var writerTask = Task.Run(async () =>
             {
-                await foreach (var step in channel.Reader.ReadAllAsync(ct))
+                await foreach (var evt in channel.Reader.ReadAllAsync(ct))
                 {
-                    var json = JsonSerializer.Serialize(step, NakedStackJson.Options);
-                    await http.Response.WriteAsync($"event: step\ndata: {json}\n\n", ct);
+                    await http.Response.WriteAsync($"event: {evt.Event}\ndata: {evt.Data}\n\n", ct);
                     await http.Response.Body.FlushAsync(ct);
                 }
             }, ct);
 
             try
             {
-                var response = await askService.AskAsync(body, trace, ct);
+                var response = await askService.AskAsync(body, trace, ct, onToken, onBlockStream);
                 channel.Writer.Complete();
                 await writerTask;
 
@@ -71,4 +76,6 @@ public static class AgentsEndpoints
             }
         });
     }
+
+    private sealed record SseEvent(string Event, string Data);
 }

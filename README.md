@@ -57,6 +57,10 @@ Altri componenti:
 - `DetailLevelDecider` — decide con JEV il livello di dettaglio (`base`, `intermedio`, `avanzato`).
 - `PagePlacementDecider` — decide con JEV dove collocare pagine, cartelle e grafici.
 - `PageTopicMatcher` — trova una pagina esistente sullo stesso argomento verificando con JEV la pertinenza del candidato e confrontando il titolo.
+- `ParentPageIntegrationDecider` — decide con JEV come integrare il nuovo contenuto rispetto alla pagina genitore: `expand_existing`, `append_parent`, `child_page`, `separate_page`, `answer_only`.
+- `PageContentIntegrator` — applica la decisione di integrazione: aggiorna la pagina genitore, crea una pagina figlia collegata o crea una pagina separata.
+- `RelatedPageContentDecider` — dopo l'azione principale, verifica le altre pagine correlate e decide con JEV se aggiornarne il contenuto o aggiungere un collegamento.
+- `PageLinkService` — mantiene i collegamenti tra pagine nel contenuto: blocchi `subpage` genitore-figlia, aggiornamento titoli, collegamenti tra pagine correlate e rimozione dei link a pagine eliminate definitivamente.
 - `ContentProfileService` — genera e mantiene il profilo di pagine e cartelle (sintesi, tag, temi, argomenti, parole chiave, sinonimi, entita, tipi di contenuto, toni, riflessioni, domande, domande aperte, prerequisiti, argomenti correlati, casi d'uso, esempi, rischi, prossimi passi, fonti, suggerimenti di collocazione, cosa non appartiene, pubblico, difficolta, lingua, stato, concetti chiave, glossario, errori comuni, buone pratiche, anti-pattern, confronti, storia, standard, strumenti, tecnologie, linguaggi, framework, librerie, comandi, formule, snippet, strutture dati, algoritmi, pattern, architetture, sicurezza, prestazioni, test, deployment, troubleshooting, FAQ, checklist, criteri di decisione, compromessi, limiti, alternative, dipendenze, compatibilita, versioni, licenze, costi, complessita, percorso di apprendimento, esercizi, progetti, riferimenti, alias, abbreviazioni, acronimi, metriche, benchmark, controesempi, analogie, citazioni, problemi aperti, direzioni di ricerca, etica, normative, accessibilita, scalabilita, affidabilita, osservabilita, manutenibilita, usabilita, interoperabilita, portabilita, estensibilita, modularita, riusabilita, testabilita, documentazione, community, ecosistema, stabilita, popolarita, adozione, curva di apprendimento) e lo usa per aiutare JEV.
 - `PageAiDecider` — decide con JEV l'azione sulla pagina (`chat`, `append`, `rewrite`, `generate`).
 - `AskService` — esegue la pipeline completa di una richiesta.
@@ -160,7 +164,7 @@ Altri componenti:
 
 - `pages` — `kind` (`page` o `folder`), `parent_id`, `folder_profile` JSONB (profilo di pagine e cartelle), `deleted_at`.
 - `blocks` — blocchi della pagina, `content` JSONB (incluso `table`).
-- `concept_maps` — `topic_id`, `language`, `version`, `payload`, `parent_page_id`, `deleted_at`.
+- `concept_maps` — `topic_id`, `language`, `version`, `payload`, `parent_page_id`, `deleted_at`, `deleted_with_page` (mappa eliminata insieme alla pagina genitore).
 - `node_descriptions` — cache descrizioni dei nodi.
 - `rag_chunks` — `source_type`, `source_id`, `page_id`, `title`, `content`, `embedding vector(1024)`.
 

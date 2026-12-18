@@ -1,4 +1,5 @@
 using System.Net.Http.Headers;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -64,6 +65,98 @@ public sealed class LlmClient
     {
         options ??= new CompletionOptions();
 
+        using var request = BuildRequest(BuildPayload(messages, options, stream: false));
+        using var response = await _http.SendAsync(request, ct);
+        var body = await response.Content.ReadAsStringAsync(ct);
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new HttpRequestException($"LLM API error {(int)response.StatusCode}: {body}");
+        }
+
+        var parsed = JsonSerializer.Deserialize<ChatCompletionResponse>(body, new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+        return parsed?.Choices?.FirstOrDefault()?.Message?.Content ?? string.Empty;
+    }
+
+    /// <summary>
+    /// Completa la richiesta in streaming, notificando ogni frammento di testo tramite <paramref name="onDelta"/>.
+    /// Senza callback usa la chiamata non in streaming.
+    /// </summary>
+    public async Task<string> CompleteStreamingAsync(
+        IEnumerable<Message> messages,
+        CompletionOptions? options,
+        Action<string>? onDelta,
+        CancellationToken ct = default)
+    {
+        if (onDelta is null) return await CompleteAsync(messages, options, ct);
+
+        var builder = new StringBuilder();
+        await foreach (var delta in StreamAsync(messages, options, ct))
+        {
+            builder.Append(delta);
+            onDelta(delta);
+        }
+        return builder.ToString();
+    }
+
+    /// <summary>Streaming dei frammenti di testo dalla chat completions compatibile OpenAI.</summary>
+    public async IAsyncEnumerable<string> StreamAsync(
+        IEnumerable<Message> messages,
+        CompletionOptions? options = null,
+        [EnumeratorCancellation] CancellationToken ct = default)
+    {
+        options ??= new CompletionOptions();
+
+        using var request = BuildRequest(BuildPayload(messages, options, stream: true));
+        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+        if (!response.IsSuccessStatusCode)
+        {
+            var body = await response.Content.ReadAsStringAsync(ct);
+            throw new HttpRequestException($"LLM API error {(int)response.StatusCode}: {body}");
+        }
+
+        await using var stream = await response.Content.ReadAsStreamAsync(ct);
+        using var reader = new StreamReader(stream);
+
+        while (true)
+        {
+            var line = await reader.ReadLineAsync(ct);
+            if (line is null) break;
+            if (!line.StartsWith("data:", StringComparison.Ordinal)) continue;
+
+            var data = line[5..].Trim();
+            if (data.Length == 0) continue;
+            if (data == "[DONE]") yield break;
+
+            var delta = ParseDelta(data);
+            if (!string.IsNullOrEmpty(delta)) yield return delta;
+        }
+    }
+
+    private static string? ParseDelta(string data)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(data);
+            if (!doc.RootElement.TryGetProperty("choices", out var choices) ||
+                choices.ValueKind != JsonValueKind.Array ||
+                choices.GetArrayLength() == 0 ||
+                !choices[0].TryGetProperty("delta", out var delta) ||
+                !delta.TryGetProperty("content", out var content) ||
+                content.ValueKind != JsonValueKind.String)
+            {
+                return null;
+            }
+            return content.GetString();
+        }
+        catch (JsonException)
+        {
+            // Riga non valida o parziale: ignora e continua lo stream.
+            return null;
+        }
+    }
+
+    private Dictionary<string, object?> BuildPayload(IEnumerable<Message> messages, CompletionOptions options, bool stream)
+    {
         var payload = new Dictionary<string, object?>
         {
             ["model"] = ResolveModel(options.Role),
@@ -75,22 +168,18 @@ public sealed class LlmClient
         {
             payload["response_format"] = new Dictionary<string, string> { ["type"] = "json_object" };
         }
+        if (stream) payload["stream"] = true;
+        return payload;
+    }
 
-        using var request = new HttpRequestMessage(HttpMethod.Post, $"{ResolveBaseUrl()}/chat/completions");
+    private HttpRequestMessage BuildRequest(Dictionary<string, object?> payload)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Post, $"{ResolveBaseUrl()}/chat/completions");
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ResolveApiKey());
         request.Headers.TryAddWithoutValidation("HTTP-Referer", "http://localhost:3000");
         request.Headers.TryAddWithoutValidation("X-Title", "nakedstack");
         request.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
-
-        using var response = await _http.SendAsync(request, ct);
-        var body = await response.Content.ReadAsStringAsync(ct);
-        if (!response.IsSuccessStatusCode)
-        {
-            throw new HttpRequestException($"LLM API error {(int)response.StatusCode}: {body}");
-        }
-
-        var parsed = JsonSerializer.Deserialize<ChatCompletionResponse>(body, new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
-        return parsed?.Choices?.FirstOrDefault()?.Message?.Content ?? string.Empty;
+        return request;
     }
 
     private sealed class ChatCompletionResponse

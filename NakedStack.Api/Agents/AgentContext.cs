@@ -1,4 +1,5 @@
 using NakedStack.Contracts.Agents;
+using NakedStack.Contracts.Ai;
 using NakedStack.Contracts.Chat;
 using NakedStack.Contracts.Pages;
 
@@ -42,6 +43,15 @@ public sealed class AgentContext
 
     /// <summary>Traccia delle attivita svolte per questa richiesta.</summary>
     public WorkTrace Trace { get; init; } = new();
+
+    /// <summary>Callback opzionale per inviare in tempo reale i frammenti della risposta testuale.</summary>
+    public Action<string>? OnToken { get; init; }
+
+    /// <summary>Callback opzionale per inviare in tempo reale i blocchi generati dall'AI.</summary>
+    public Action<BlockStreamEvent>? OnBlockStream { get; init; }
+
+    /// <summary>True quando la reply dell'integrazione e la risposta finale da mostrare in streaming.</summary>
+    public bool StreamIntegrationReply { get; set; } = true;
 
     public bool HasPage => Page is not null;
 

@@ -22,6 +22,10 @@ public sealed class ResumeAgent : IAgent
     private readonly UpdatePageSkill _updatePage;
     private readonly PagePlacementDecider _placement;
     private readonly PageTopicMatcher _pageMatcher;
+    private readonly ParentPageIntegrationDecider _integration;
+    private readonly PageContentIntegrator _integrator;
+    private readonly RelatedPageContentDecider _relatedPages;
+    private readonly ContentProfileService _contentProfiles;
 
     public ResumeAgent(
         LlmClient client,
@@ -29,7 +33,11 @@ public sealed class ResumeAgent : IAgent
         CreatePageSkill createPage,
         UpdatePageSkill updatePage,
         PagePlacementDecider placement,
-        PageTopicMatcher pageMatcher)
+        PageTopicMatcher pageMatcher,
+        ParentPageIntegrationDecider integration,
+        PageContentIntegrator integrator,
+        RelatedPageContentDecider relatedPages,
+        ContentProfileService contentProfiles)
     {
         _client = client;
         _search = search;
@@ -37,6 +45,10 @@ public sealed class ResumeAgent : IAgent
         _updatePage = updatePage;
         _placement = placement;
         _pageMatcher = pageMatcher;
+        _integration = integration;
+        _integrator = integrator;
+        _relatedPages = relatedPages;
+        _contentProfiles = contentProfiles;
     }
 
     public AgentInfo Info => new()
@@ -79,34 +91,41 @@ public sealed class ResumeAgent : IAgent
         messages.AddRange(context.History.Select(m => new LlmClient.Message(m.Role, m.Content)));
         messages.Add(new LlmClient.Message("user", context.Message));
 
-        var reply = await _client.CompleteAsync(messages, new LlmClient.CompletionOptions { Temperature = 0.7, MaxTokens = 2048 }, ct);
+        var reply = await _client.CompleteStreamingAsync(messages, new LlmClient.CompletionOptions { Temperature = 0.7, MaxTokens = 2048 }, context.OnToken, ct);
 
         // Integra l'approfondimento nel contenuto selezionato, per qualsiasi tipologia di memoria.
-        await IntegrateAsync(context, memoryTitle, memoryContent, reply, ct);
+        var integration = await IntegrateAsync(context, memoryTitle, memoryContent, reply, ct);
 
         var followUp = FollowUpQuestion(context.Language, existingPage is not null);
         var fullReply = $"{MarkdownRenderer.ToPlainText(reply)}\n\n{followUp.Prompt}";
         var fullReplyBlocks = MarkdownRenderer.RenderDocument($"{reply}\n\n{followUp.Prompt}");
 
+        var includeSkill = context.MemorySourceType == "page";
         return new AgentResult
         {
             Reply = fullReply,
             ReplyBlocks = fullReplyBlocks,
             Question = followUp,
-            RelatedPage = existingPage is not null ? new RelatedPage { Id = existingPage.Id, Title = existingPage.Title } : null,
+            RelatedPage = integration?.RelatedPage
+                ?? (existingPage is not null ? new RelatedPage { Id = existingPage.Id, Title = existingPage.Title } : null),
+            Skill = includeSkill ? integration?.Skill : null,
         };
     }
 
     /// <summary>Integra l'approfondimento nel contenuto selezionato in base alla tipologia di memoria.</summary>
-    private async Task IntegrateAsync(AgentContext context, string memoryTitle, string memoryContent, string reply, CancellationToken ct)
+    private async Task<PageIntegrationOutcome?> IntegrateAsync(
+        AgentContext context, string memoryTitle, string memoryContent, string reply, CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(reply)) return;
+        if (string.IsNullOrWhiteSpace(reply)) return null;
+
+        // La risposta principale e gia stata mostrata in streaming: l'integrazione non la ripete.
+        context.StreamIntegrationReply = false;
 
         switch (context.MemorySourceType)
         {
             case "chat":
             case "memory":
-                if (string.IsNullOrWhiteSpace(context.MemorySourceId)) return;
+                if (string.IsNullOrWhiteSpace(context.MemorySourceId)) return null;
                 var memorySw = Stopwatch.StartNew();
                 await _search.IntegrateMemoryAsync(
                     context.MemorySourceType,
@@ -116,16 +135,37 @@ public sealed class ResumeAgent : IAgent
                     context.MemoryContext ?? string.Empty,
                     reply);
                 context.Trace.AddSkill(_search.Info, "integrazione memoria", memorySw.ElapsedMilliseconds);
-                break;
+                if (!string.IsNullOrWhiteSpace(context.MemoryPageId))
+                {
+                    return await IntegrateIntoPageAsync(context, context.MemoryPageId, reply, ct);
+                }
+                return null;
 
             case "node":
                 await IntegrateNodeAsync(context, memoryContent, reply, ct);
-                break;
+                return null;
 
             case "page":
-                await IntegratePageAsync(context, reply, ct);
-                break;
+                if (string.IsNullOrWhiteSpace(context.MemoryPageId)) return null;
+                return await IntegrateIntoPageAsync(context, context.MemoryPageId, reply, ct);
+
+            default:
+                return null;
         }
+    }
+
+    private async Task<PageIntegrationOutcome?> IntegrateIntoPageAsync(
+        AgentContext context, string pageId, string reply, CancellationToken ct)
+    {
+        var page = await PagesRepository.GetPageAsync(pageId, ct);
+        if (page is null) return null;
+        var blocks = await BlocksRepository.GetBlocksAsync(page.Id, ct);
+        var decision = await _integration.DecideAsync(page, blocks, reply, context, ct);
+        if (decision.Action == IntegrationActions.AnswerOnly)
+        {
+            return new PageIntegrationOutcome(string.Empty, null, new RelatedPage { Id = page.Id, Title = page.Title });
+        }
+        return await _integrator.ApplyDecisionAsync(page, blocks, reply, decision, context, ct);
     }
 
     /// <summary>Aggiorna la descrizione del nodo e reindicizza il chunk della memoria.</summary>
@@ -149,32 +189,14 @@ public sealed class ResumeAgent : IAgent
         await NodeDescriptionsRepository.SaveAsync(conceptMapId, nodeId, node.Label, node.Group, combined, ct);
         await _search.IndexNodeDescriptionAsync(conceptMapId, nodeId, node.Label, combined);
         context.Trace.AddSkill(_search.Info, "descrizione nodo aggiornata", sw.ElapsedMilliseconds);
-    }
-
-    /// <summary>Aggiunge l'approfondimento come nuovi blocchi alla pagina selezionata e la reindicizza.</summary>
-    private async Task IntegratePageAsync(AgentContext context, string reply, CancellationToken ct)
-    {
-        if (string.IsNullOrWhiteSpace(context.MemoryPageId)) return;
-        var page = await PagesRepository.GetPageAsync(context.MemoryPageId, ct);
-        if (page is null) return;
-
-        var blocks = MarkdownBlocks.ToBlocks(reply);
-        if (blocks.Count == 0) return;
-
-        var sw = Stopwatch.StartNew();
-        await _updatePage.ExecuteAsync(new SkillContext
+        if (!string.IsNullOrWhiteSpace(map.ParentPageId))
         {
-            PageId = page.Id,
-            BlockOps = new List<AiBlockOp>
-            {
-                new() { Type = AiBlockOpTypes.Append, Blocks = blocks },
-            },
-            Trace = context.Trace,
-        }, ct);
-        context.Trace.AddSkill(_updatePage.Info, "contenuto aggiunto alla pagina", sw.ElapsedMilliseconds);
+            await _contentProfiles.MarkAncestorsStaleAsync(map.ParentPageId, ct);
+        }
     }
 
-    private async Task<AgentResult> CreatePageFromMemoryAsync(AgentContext context, string memoryTitle, string memoryContent, CancellationToken ct)
+    private async Task<AgentResult> CreatePageFromMemoryAsync(
+        AgentContext context, string memoryTitle, string memoryContent, CancellationToken ct)
     {
         var title = await GenerateTitleAsync(memoryTitle, memoryContent, ct);
         var pages = await PagesRepository.GetPagesAsync(ct);
@@ -184,9 +206,29 @@ public sealed class ResumeAgent : IAgent
             "Dove va collocata la nuova pagina nell'organizzazione per argomenti?", ct);
         context.Trace.AddJev("placement", "Collocazione", parentTitle ?? "radice", placementSw.ElapsedMilliseconds);
 
+        string? earlyPageId = null;
+        if (context.OnBlockStream is not null)
+        {
+            var page = await PagesRepository.CreatePageAsync(new CreatePageRequest
+            {
+                Title = title,
+                ParentId = parentId,
+                Kind = PageKinds.Page,
+            }, ct);
+            earlyPageId = page.Id;
+            context.OnBlockStream.Invoke(new BlockStreamEvent
+            {
+                Kind = BlockStreamKinds.PageCreated,
+                PageId = page.Id,
+                Title = title,
+                Action = AiActions.Generate,
+            });
+        }
+
         var createSw = Stopwatch.StartNew();
         var created = await _createPage.ExecuteAsync(new SkillContext
         {
+            ExistingPageId = earlyPageId,
             Title = title,
             ParentId = parentId,
             Blocks = MarkdownBlocks.ToBlocks(memoryContent),
@@ -194,6 +236,10 @@ public sealed class ResumeAgent : IAgent
             Trace = context.Trace,
         }, ct);
         context.Trace.AddSkill(_createPage.Info, null, createSw.ElapsedMilliseconds);
+        if (!string.IsNullOrWhiteSpace(created.PageId))
+        {
+            await _relatedPages.UpdateRelatedPagesAsync(created.PageId, memoryContent, context, ct);
+        }
 
         var reply = ReplyCreated(context.Language, created.PageTitle ?? title);
         return new AgentResult
@@ -204,8 +250,23 @@ public sealed class ResumeAgent : IAgent
         };
     }
 
-    private async Task<Page?> FindExistingPageAsync(AgentContext context, string memoryTitle, string memoryContent, CancellationToken ct)
+    private async Task<Page?> FindExistingPageAsync(
+        AgentContext context, string memoryTitle, string memoryContent, CancellationToken ct)
     {
+        if (context.MemorySourceType == "node" && !string.IsNullOrWhiteSpace(context.MemorySourceId))
+        {
+            var parts = context.MemorySourceId.Split(':', 2);
+            if (parts.Length == 2 && long.TryParse(parts[0], out var conceptMapId))
+            {
+                var map = await ConceptMapsRepository.GetByIdAsync(conceptMapId, ct);
+                if (map?.ParentPageId is not null)
+                {
+                    var parentPage = await PagesRepository.GetPageAsync(map.ParentPageId, ct);
+                    if (parentPage is not null) return parentPage;
+                }
+            }
+        }
+
         if (!string.IsNullOrWhiteSpace(context.MemoryPageId))
         {
             var linked = await PagesRepository.GetPageAsync(context.MemoryPageId, ct);

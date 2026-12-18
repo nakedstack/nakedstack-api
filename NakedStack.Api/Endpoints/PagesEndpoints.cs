@@ -24,7 +24,7 @@ public static class PagesEndpoints
         });
 
         // Crea la pagina insieme al primo blocco paragrafo: il client riceve lo stato completo.
-        pages.MapPost("/", async (CreatePageRequest body, RagService rag, ContentProfileService ContentProfiles, CancellationToken ct) =>
+        pages.MapPost("/", async (CreatePageRequest body, RagService rag, ContentProfileService ContentProfiles, PageLinkService pageLink, CancellationToken ct) =>
         {
             var page = await PagesRepository.CreatePageAsync(body, ct);
             var block = await BlocksRepository.CreateBlockAsync(new CreateBlockRequest
@@ -35,6 +35,10 @@ public static class PagesEndpoints
             }, ct);
             await rag.IndexPageSafeAsync(page.Id);
             await ContentProfiles.MarkAncestorsStaleAsync(page.Id, ct);
+            if (!string.IsNullOrWhiteSpace(page.ParentId))
+            {
+                await pageLink.LinkParentChildAsync(page.ParentId, page.Id, page.Title, ct);
+            }
             return Results.Json(new CreatePageResponse { Page = page, Block = block }, statusCode: 201);
         });
 
@@ -49,12 +53,17 @@ public static class PagesEndpoints
             return Results.Ok(new PageWithBlocks { Page = page, Blocks = blocks, IsEmpty = BlocksRepository.IsEmptyPage(blocks) });
         });
 
-        pages.MapPut("/{id}", async (string id, UpdatePageRequest body, RagService rag, ContentProfileService ContentProfiles, CancellationToken ct) =>
+        pages.MapPut("/{id}", async (string id, UpdatePageRequest body, RagService rag, ContentProfileService ContentProfiles, PageLinkService pageLink, CancellationToken ct) =>
         {
+            var before = await PagesRepository.GetPageAsync(id, ct);
             var page = await PagesRepository.UpdatePageAsync(id, body, ct);
             if (page is null) return ApiResults.NotFound("Not found");
             await rag.IndexPageSafeAsync(id);
             await ContentProfiles.MarkAncestorsStaleAsync(id, ct);
+            if (before is not null && before.Title != page.Title)
+            {
+                await pageLink.UpdateLinkTitlesAsync(page.Id, page.Title, ct);
+            }
             var (tree, favorites) = await PagesRepository.GetTreeAndFavoritesAsync(ct);
             return Results.Ok(new UpdatePageResponse { Page = page, Tree = tree, Favorites = favorites });
         });
@@ -107,10 +116,11 @@ public static class PagesEndpoints
             return Results.Ok(new RestorePageResponse { Page = page, Tree = tree, Favorites = favorites });
         });
 
-        pages.MapDelete("/{id}/permanent", async (string id, ContentProfileService ContentProfiles, CancellationToken ct) =>
+        pages.MapDelete("/{id}/permanent", async (string id, ContentProfileService ContentProfiles, PageLinkService pageLink, CancellationToken ct) =>
         {
             var page = await PagesRepository.GetPageAsync(id, ct);
             var parentId = page?.ParentId;
+            await pageLink.RemoveLinksToPageAsync(id, ct);
             await PagesRepository.PermanentDeletePageAsync(id, ct);
             await ContentProfiles.MarkAncestorsStaleAsync(parentId, ct);
             var (tree, favorites) = await PagesRepository.GetTreeAndFavoritesAsync(ct);

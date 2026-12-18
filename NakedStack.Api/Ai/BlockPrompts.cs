@@ -79,7 +79,12 @@ public static class BlockPrompts
                 sb.AppendLine(tableText);
                 continue;
             }
-            var text = string.Concat(block.Content.RichText?.Select(s => s.Text) ?? Enumerable.Empty<string>());
+            var text = SerializeRichText(block.Content.RichText);
+            if (block.Type == BlockTypes.Subpage)
+            {
+                sb.AppendLine($"[{AliasOf(i)}] [subpage] \"{text}\" (id: {block.Content.PageId ?? string.Empty})");
+                continue;
+            }
             var prefix = block.Type switch
             {
                 BlockTypes.Heading1 => "# ",
@@ -100,6 +105,25 @@ public static class BlockPrompts
             sb.AppendLine($"[{AliasOf(i)}] [{block.Type}] {prefix}{text}{suffix}".Trim());
         }
         return sb.ToString().TrimEnd();
+    }
+
+    /// <summary>Serializza il testo di un blocco mantenendo le annotazioni inline per il modello.</summary>
+    private static string SerializeRichText(IEnumerable<RichTextSpan>? spans)
+    {
+        if (spans is null) return string.Empty;
+        var sb = new StringBuilder();
+        foreach (var span in spans)
+        {
+            var text = span.Text;
+            if (string.IsNullOrEmpty(text)) continue;
+            if (span.Annotations.Code) text = $"`{text}`";
+            if (span.Annotations.Bold) text = $"**{text}**";
+            if (span.Annotations.Italic) text = $"*{text}*";
+            if (span.Annotations.Underline) text = $"__{text}__";
+            if (span.Annotations.Strikethrough) text = $"~~{text}~~";
+            sb.Append(text);
+        }
+        return sb.ToString();
     }
 
     private static string BaseInstructions(string language, string detailLevel)
@@ -157,6 +181,8 @@ public static class BlockPrompts
             Analizza il contenuto esistente per evitare duplicati e scegli il punto giusto in cui integrare l'aggiunta.
             L'aggiunta NON deve finire sempre in fondo: scegli l'operazione in base a dove il contenuto sta meglio.
             - Se l'informazione completa o precisa un blocco esistente (un periodo in piu dentro un paragrafo, una voce in piu in un elenco, una precisazione in un callout), usa "update_block" con il testo completo del blocco aggiornato.
+            - Se devi modificare una frase o un periodo dentro un paragrafo esistente, riscrivi l'intero paragrafo con "update_block" mantenendo invariato il resto del testo e cambiando solo la frase o il periodo interessato.
+            - Le annotazioni inline sono mostrate con **grassetto**, `codice`, *corsivo*, __sottolineato__ e ~~barrato~~: quando riscrivi un blocco, preservale nel rich_text del blocco aggiornato.
             - Se l'informazione e un nuovo paragrafo, una nuova sezione o un nuovo elemento che appartiene a un punto preciso della pagina, usa "insert_after" con l'alias del blocco che deve precederlo.
             - Usa "append" solo se il contenuto appartiene davvero alla fine della pagina.
             Crea blocchi coerenti con lo stile esistente.

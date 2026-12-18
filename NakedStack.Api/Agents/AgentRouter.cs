@@ -40,6 +40,12 @@ public sealed class AgentRouter
         {
             intent = MessageIntents.Request;
         }
+        // Quando l'utente sta rispondendo a una domanda dell'assistente, il messaggio e una risposta
+        // anche se la classificazione non lo riconosce (es. selezione multipla di opzioni).
+        if (context.AnsweringQuestion && intent == MessageIntents.Other)
+        {
+            intent = MessageIntents.Answer;
+        }
         context.Intent = intent;
         var routeSw = Stopwatch.StartNew();
 

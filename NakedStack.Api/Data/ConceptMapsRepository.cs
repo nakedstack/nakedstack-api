@@ -134,7 +134,7 @@ public static class ConceptMapsRepository
         await using var cmd = Db.DataSource.CreateCommand("""
             SELECT DISTINCT ON (topic_id) id, topic_id, parent_page_id, version, payload, favorite, deleted_at
             FROM concept_maps
-            WHERE language = $1 AND deleted_at IS NOT NULL
+            WHERE language = $1 AND deleted_at IS NOT NULL AND deleted_with_page = false
               AND NOT EXISTS (
                 SELECT 1 FROM concept_maps active
                 WHERE active.topic_id = concept_maps.topic_id
@@ -165,7 +165,7 @@ public static class ConceptMapsRepository
     public static async Task<bool> SoftDeleteAsync(long id, CancellationToken ct = default)
     {
         await using var cmd = Db.DataSource.CreateCommand(
-            "UPDATE concept_maps SET deleted_at = NOW() WHERE id = $1 AND deleted_at IS NULL");
+            "UPDATE concept_maps SET deleted_at = NOW(), deleted_with_page = false WHERE id = $1 AND deleted_at IS NULL");
         cmd.Parameters.AddWithValue(id);
         var deleted = await cmd.ExecuteNonQueryAsync(ct) > 0;
         if (deleted)
@@ -178,9 +178,74 @@ public static class ConceptMapsRepository
     public static async Task<bool> RestoreAsync(long id, CancellationToken ct = default)
     {
         await using var cmd = Db.DataSource.CreateCommand(
-            "UPDATE concept_maps SET deleted_at = NULL WHERE id = $1 AND deleted_at IS NOT NULL");
+            "UPDATE concept_maps SET deleted_at = NULL, deleted_with_page = false WHERE id = $1 AND deleted_at IS NOT NULL");
         cmd.Parameters.AddWithValue(id);
         return await cmd.ExecuteNonQueryAsync(ct) > 0;
+    }
+
+    /// <summary>Soft delete delle mappe collegate a una pagina o a un suo discendente.</summary>
+    public static async Task SoftDeleteByParentPageSubtreeAsync(string pageId, CancellationToken ct = default)
+    {
+        if (!Guid.TryParse(pageId, out var guid)) return;
+        await using var cmd = Db.DataSource.CreateCommand("""
+            WITH RECURSIVE subtree AS (
+              SELECT id FROM pages WHERE id = $1
+              UNION ALL
+              SELECT p.id FROM pages p JOIN subtree s ON p.parent_id = s.id
+            )
+            UPDATE concept_maps SET deleted_at = NOW(), deleted_with_page = true
+            WHERE deleted_at IS NULL AND parent_page_id IN (SELECT id FROM subtree)
+            """);
+        cmd.Parameters.AddWithValue(guid);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>Ripristina le mappe eliminate insieme a una pagina o a un suo discendente.</summary>
+    public static async Task RestoreByParentPageSubtreeAsync(string pageId, CancellationToken ct = default)
+    {
+        if (!Guid.TryParse(pageId, out var guid)) return;
+        await using var cmd = Db.DataSource.CreateCommand("""
+            WITH RECURSIVE subtree AS (
+              SELECT id FROM pages WHERE id = $1
+              UNION ALL
+              SELECT p.id FROM pages p JOIN subtree s ON p.parent_id = s.id
+            )
+            UPDATE concept_maps SET deleted_at = NULL, deleted_with_page = false
+            WHERE deleted_with_page = true AND parent_page_id IN (SELECT id FROM subtree)
+            """);
+        cmd.Parameters.AddWithValue(guid);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>Id delle mappe collegate a una pagina o a un suo discendente.</summary>
+    public static async Task<List<long>> GetIdsByParentPageSubtreeAsync(string pageId, CancellationToken ct = default)
+    {
+        var result = new List<long>();
+        if (!Guid.TryParse(pageId, out var guid)) return result;
+        await using var cmd = Db.DataSource.CreateCommand("""
+            WITH RECURSIVE subtree AS (
+              SELECT id FROM pages WHERE id = $1
+              UNION ALL
+              SELECT p.id FROM pages p JOIN subtree s ON p.parent_id = s.id
+            )
+            SELECT id FROM concept_maps WHERE parent_page_id IN (SELECT id FROM subtree)
+            """);
+        cmd.Parameters.AddWithValue(guid);
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct)) result.Add(reader.Long("id"));
+        return result;
+    }
+
+    /// <summary>Elimina definitivamente le mappe indicate e i relativi chunk dei nodi.</summary>
+    public static async Task DeleteByIdsAsync(List<long> ids, CancellationToken ct = default)
+    {
+        foreach (var id in ids)
+        {
+            await using var cmd = Db.DataSource.CreateCommand("DELETE FROM concept_maps WHERE id = $1");
+            cmd.Parameters.AddWithValue(id);
+            await cmd.ExecuteNonQueryAsync(ct);
+            await RagRepository.DeleteBySourcePrefixAsync("node", $"{id}:", ct);
+        }
     }
 
     /// <summary>Restituisce la pagina/cartella che contiene il grafico, anche se il grafico e eliminato.</summary>

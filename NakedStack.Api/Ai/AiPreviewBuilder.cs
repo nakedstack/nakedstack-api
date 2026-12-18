@@ -37,7 +37,10 @@ public static class AiPreviewBuilder
 
             if (op.Type == AiBlockOpTypes.ReplaceAll)
             {
-                result.Clear();
+                foreach (var existing in result)
+                {
+                    existing.Change = AiPreviewChanges.Removed;
+                }
                 result.AddRange(op.Blocks.Select(ToAdded));
                 continue;
             }
@@ -56,6 +59,8 @@ public static class AiPreviewBuilder
                     Content = merged,
                     Text = BlockText(merged),
                     Change = AiPreviewChanges.Modified,
+                    OldContent = current.Content,
+                    OldText = current.Text,
                 };
                 continue;
             }

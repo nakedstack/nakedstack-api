@@ -1,39 +1,42 @@
 using System.Text;
 using NakedStack.Api.Agents;
-using NakedStack.Api.Data;
 using NakedStack.Contracts.Ai;
 using NakedStack.Contracts.Pages;
 
 namespace NakedStack.Api.Ai;
 
 /// <summary>
-/// Decide con JEV (/decisions) l'operazione AI da eseguire su una pagina:
+/// Decide con JEV l'operazione AI da eseguire su una pagina:
 /// - chat: rispondere senza modificare nulla;
-/// - append: aggiungere contenuto alla pagina corrente;
+/// - append: aggiungere o aggiornare contenuto nella pagina corrente;
 /// - rewrite: riscrivere la pagina corrente;
 /// - generate: creare una nuova pagina (con titolo e pagina genitore) per un argomento nuovo.
+/// L'azione append/generate viene raffinata da ParentPageIntegrationDecider in base al contesto della pagina.
 /// </summary>
 public sealed class PageAiDecider
 {
     private readonly JevClient _jev;
     private readonly PagePlacementDecider _placement;
+    private readonly ParentPageIntegrationDecider _integration;
     private readonly ILogger<PageAiDecider> _logger;
 
-    public PageAiDecider(JevClient jev, PagePlacementDecider placement, ILogger<PageAiDecider> logger)
+    public PageAiDecider(
+        JevClient jev,
+        PagePlacementDecider placement,
+        ParentPageIntegrationDecider integration,
+        ILogger<PageAiDecider> logger)
     {
         _jev = jev;
         _placement = placement;
+        _integration = integration;
         _logger = logger;
     }
 
-    public async Task<AiDecision> DecideAsync(Page page, List<Block> blocks, string message, CancellationToken ct = default)
+    public async Task<AiDecision> DecideAsync(AgentContext context, List<Page> pages, CancellationToken ct = default)
     {
-        var pages = await PagesRepository.GetPagesAsync(ct);
-        return await DecideAsync(page, blocks, pages, message, ct);
-    }
-
-    public async Task<AiDecision> DecideAsync(Page page, List<Block> blocks, List<Page> pages, string message, CancellationToken ct = default)
-    {
+        var page = context.Page ?? throw new InvalidOperationException("PageAiDecider richiede una pagina aperta");
+        var blocks = context.Blocks;
+        var message = context.Message;
         var state = BuildState(page, blocks, pages, message);
 
         try
@@ -54,13 +57,34 @@ public sealed class PageAiDecider
 
             var decision = new AiDecision { Action = action };
 
-            // 2. Se serve una nuova pagina, JEV sceglie dove collocarla nell'albero.
-            if (action == AiActions.Generate && pages.Count > 0)
+            // 2. Per append e generate, valuta il contesto della pagina genitore.
+            if (action is AiActions.Append or AiActions.Generate)
             {
-                var (parentId, parentTitle) = await _placement.ChooseParentAsync(
-                    state, pages, "Dove va collocata la nuova pagina nell'organizzazione per argomenti?", ct);
-                decision.ParentPageId = parentId;
-                decision.ParentPageTitle = parentTitle;
+                var integration = await _integration.DecideAsync(page, blocks, message, context, ct);
+                decision.IntegrationAction = integration.Action;
+                switch (integration.Action)
+                {
+                    case IntegrationActions.ExpandExisting:
+                    case IntegrationActions.AppendParent:
+                        decision.Action = AiActions.Append;
+                        break;
+                    case IntegrationActions.ChildPage:
+                        decision.Action = AiActions.Generate;
+                        decision.ParentPageId = page.Id;
+                        decision.ParentPageTitle = page.Title;
+                        break;
+                    case IntegrationActions.SeparatePage:
+                        decision.Action = AiActions.Generate;
+                        var otherPages = pages.Where(p => p.Id != page.Id).ToList();
+                        var (parentId, parentTitle) = await _placement.ChooseParentAsync(
+                            state, otherPages, "Dove va collocata la nuova pagina nell'organizzazione per argomenti?", ct);
+                        decision.ParentPageId = parentId;
+                        decision.ParentPageTitle = parentTitle;
+                        break;
+                    default:
+                        decision.Action = AiActions.Chat;
+                        break;
+                }
             }
 
             return decision;

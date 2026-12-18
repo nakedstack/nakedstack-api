@@ -39,5 +39,7 @@ public sealed class SkillResult
         ConceptMapId = ConceptMapId,
         Tree = Tree,
         Favorites = Favorites,
+        Blocks = Blocks,
+        IsEmpty = IsEmpty,
     };
 }

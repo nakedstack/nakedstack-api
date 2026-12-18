@@ -14,6 +14,9 @@ public sealed class SkillContext
     /// <summary>Pagina esistente su cui operare.</summary>
     public string? PageId { get; init; }
 
+    /// <summary>Pagina gia creata in anticipo da completare (titolo, blocchi, indicizzazione).</summary>
+    public string? ExistingPageId { get; init; }
+
     /// <summary>Tipo di elemento da spostare: page, folder o graph.</summary>
     public string? ItemKind { get; init; }
 

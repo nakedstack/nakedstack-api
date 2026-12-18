@@ -9,7 +9,7 @@ public static class SchemaInitializer
     {
         ["pages"] = new[] { "id", "title", "kind", "parent_id", "icon", "cover", "is_favorite", "folder_profile", "created_at", "updated_at", "deleted_at" },
         ["blocks"] = new[] { "id", "page_id", "parent_block_id", "type", "content", "position", "created_at", "updated_at" },
-        ["concept_maps"] = new[] { "id", "topic_id", "language", "version", "payload", "favorite", "parent_page_id", "deleted_at", "created_at" },
+        ["concept_maps"] = new[] { "id", "topic_id", "language", "version", "payload", "favorite", "parent_page_id", "deleted_at", "deleted_with_page", "created_at" },
         ["node_descriptions"] = new[] { "id", "concept_map_id", "node_id", "version", "node_label", "node_group", "description", "created_at" },
     };
 
@@ -125,6 +125,23 @@ public static class SchemaInitializer
             await mapDeletedMigration.ExecuteNonQueryAsync(ct);
         }
 
+        // Migrazione additiva: aggiunge deleted_with_page alle mappe concettuali esistenti.
+        await using (var mapDeletedWithPageMigration = new NpgsqlCommand("""
+            DO $$ BEGIN
+              IF EXISTS (
+                SELECT 1 FROM information_schema.tables WHERE table_name = 'concept_maps'
+              ) AND NOT EXISTS (
+                SELECT 1 FROM information_schema.columns
+                WHERE table_name = 'concept_maps' AND column_name = 'deleted_with_page'
+              ) THEN
+                ALTER TABLE concept_maps ADD COLUMN deleted_with_page BOOLEAN NOT NULL DEFAULT false;
+              END IF;
+            END $$;
+            """, connection))
+        {
+            await mapDeletedWithPageMigration.ExecuteNonQueryAsync(ct);
+        }
+
         foreach (var table in ExpectedTables.Keys)
         {
             await DropIfSchemaMismatchAsync(connection, table, ExpectedTables[table], ct);
@@ -167,7 +184,10 @@ public static class SchemaInitializer
               language       TEXT        NOT NULL DEFAULT 'it',
               version        INT         NOT NULL DEFAULT 1,
               payload        JSONB       NOT NULL,
+              favorite       BOOLEAN     NOT NULL DEFAULT false,
               parent_page_id UUID        REFERENCES pages(id) ON DELETE SET NULL,
+              deleted_at     TIMESTAMPTZ DEFAULT NULL,
+              deleted_with_page BOOLEAN  NOT NULL DEFAULT false,
               created_at     TIMESTAMPTZ DEFAULT NOW(),
               UNIQUE (topic_id, language, version)
             );

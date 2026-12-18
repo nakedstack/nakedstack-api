@@ -51,8 +51,8 @@ public static class RagRepository
     }
 
 
-    /// <summary>Elimina i chunk di una pagina e di tutti i suoi discendenti.</summary>
-    public static async Task DeleteByPageSubtreeAsync(string pageId, CancellationToken ct = default)
+    /// <summary>Elimina solo i chunk di tipo page di una pagina e dei suoi discendenti, mantenendo chat e memory per il ripristino.</summary>
+    public static async Task DeletePageChunksBySubtreeAsync(string pageId, CancellationToken ct = default)
     {
         if (!Guid.TryParse(pageId, out var guid)) return;
         await using var cmd = Db.DataSource.CreateCommand("""
@@ -61,7 +61,7 @@ public static class RagRepository
               UNION ALL
               SELECT p.id FROM pages p JOIN subtree s ON p.parent_id = s.id
             )
-            DELETE FROM rag_chunks WHERE page_id IN (SELECT id FROM subtree)
+            DELETE FROM rag_chunks WHERE source_type = 'page' AND page_id IN (SELECT id FROM subtree)
             """);
         cmd.Parameters.AddWithValue(guid);
         await cmd.ExecuteNonQueryAsync(ct);
@@ -89,7 +89,9 @@ public static class RagRepository
               AND (c.source_type <> 'node' OR (cm.id IS NOT NULL AND cm.deleted_at IS NULL AND cm.version = (
                  SELECT MAX(cm2.version) FROM concept_maps cm2
                  WHERE cm2.topic_id = cm.topic_id AND cm2.language = cm.language AND cm2.deleted_at IS NULL
-              )))
+              ) AND (cm.parent_page_id IS NULL OR NOT EXISTS (
+                 SELECT 1 FROM pages pp WHERE pp.id = cm.parent_page_id AND pp.deleted_at IS NULL
+              ))))
             ORDER BY c.embedding <=> $1::vector
             LIMIT $2
             """);
@@ -188,7 +190,7 @@ public static class RagRepository
             DELETE FROM rag_chunks AS c
             WHERE
               (c.page_id IS NOT NULL AND NOT EXISTS (
-                 SELECT 1 FROM pages p WHERE p.id = c.page_id AND p.deleted_at IS NULL
+                 SELECT 1 FROM pages p WHERE p.id = c.page_id
               ))
               OR
               (c.source_type = 'page' AND c.page_id IS NULL)
@@ -196,10 +198,19 @@ public static class RagRepository
               (c.source_type = 'node' AND NOT EXISTS (
                  SELECT 1 FROM concept_maps cm
                  WHERE cm.id::text = split_part(c.source_id, ':', 1)
-                   AND cm.deleted_at IS NULL
-                   AND cm.version = (
-                     SELECT MAX(cm2.version) FROM concept_maps cm2
-                     WHERE cm2.topic_id = cm.topic_id AND cm2.language = cm.language AND cm2.deleted_at IS NULL
+                   AND (
+                     (cm.deleted_at IS NULL
+                      AND cm.version = (
+                        SELECT MAX(cm2.version) FROM concept_maps cm2
+                        WHERE cm2.topic_id = cm.topic_id AND cm2.language = cm.language AND cm2.deleted_at IS NULL
+                      )
+                      AND (cm.parent_page_id IS NULL OR NOT EXISTS (
+                        SELECT 1 FROM pages pp WHERE pp.id = cm.parent_page_id AND pp.deleted_at IS NULL
+                      )))
+                     OR
+                     (cm.deleted_with_page = true AND cm.parent_page_id IS NOT NULL AND EXISTS (
+                        SELECT 1 FROM pages pp WHERE pp.id = cm.parent_page_id
+                     ))
                    )
               ))
             """);

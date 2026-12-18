@@ -13,12 +13,14 @@ public sealed class CreatePageSkill : ILibrarySkill
     private readonly RagService _rag;
     private readonly ReorganizeLibrarySkill _reorganize;
     private readonly ContentProfileService _ContentProfiles;
+    private readonly PageLinkService _pageLink;
 
-    public CreatePageSkill(RagService rag, ReorganizeLibrarySkill reorganize, ContentProfileService ContentProfiles)
+    public CreatePageSkill(RagService rag, ReorganizeLibrarySkill reorganize, ContentProfileService ContentProfiles, PageLinkService pageLink)
     {
         _rag = rag;
         _reorganize = reorganize;
         _ContentProfiles = ContentProfiles;
+        _pageLink = pageLink;
     }
 
     public SkillInfo Info => new()
@@ -31,17 +33,31 @@ public sealed class CreatePageSkill : ILibrarySkill
     public async Task<SkillResult> ExecuteAsync(SkillContext context, CancellationToken ct)
     {
         var title = string.IsNullOrWhiteSpace(context.Title) ? "Nuova pagina" : context.Title.Trim();
-        var page = await PagesRepository.CreatePageAsync(new CreatePageRequest
+        Page page;
+        if (!string.IsNullOrWhiteSpace(context.ExistingPageId))
         {
-            Title = title,
-            ParentId = context.ParentId,
-            Kind = PageKinds.Page,
-        }, ct);
+            page = await PagesRepository.GetPageAsync(context.ExistingPageId, ct)
+                ?? throw new InvalidOperationException("Pagina esistente non trovata");
+            if (!string.Equals(page.Title, title, StringComparison.Ordinal))
+            {
+                var updated = await PagesRepository.UpdatePageAsync(page.Id, new UpdatePageRequest { Title = title }, ct);
+                if (updated is not null) page = updated;
+            }
+        }
+        else
+        {
+            page = await PagesRepository.CreatePageAsync(new CreatePageRequest
+            {
+                Title = title,
+                ParentId = context.ParentId,
+                Kind = PageKinds.Page,
+            }, ct);
+        }
 
         var drafts = context.Blocks.Count > 0
             ? context.Blocks
             : new List<BlockDraft> { new() { Type = BlockTypes.Paragraph } };
-        await BlocksRepository.InsertDraftsAsync(page.Id, drafts, null, ct);
+        var (_, allBlocks) = await BlocksRepository.InsertDraftsAsync(page.Id, drafts, null, ct);
         await _rag.IndexPageSafeAsync(page.Id);
 
         // Dopo la creazione verifica se la biblioteca va riorganizzata per temi.
@@ -50,6 +66,14 @@ public sealed class CreatePageSkill : ILibrarySkill
             Language = context.Language,
             Trace = context.Trace,
         }, ct);
+
+        // Collega la nuova pagina alla pagina genitore finale, se e una pagina.
+        var finalPage = await PagesRepository.GetPageAsync(page.Id, ct) ?? page;
+        if (!string.IsNullOrWhiteSpace(finalPage.ParentId))
+        {
+            await _pageLink.LinkParentChildAsync(finalPage.ParentId, finalPage.Id, finalPage.Title, ct);
+        }
+        await _pageLink.LinkRelatedPagesAsync(finalPage.Id, ct);
 
         await _ContentProfiles.MarkAncestorsStaleAsync(page.Id, ct);
 
@@ -74,6 +98,8 @@ public sealed class CreatePageSkill : ILibrarySkill
             PageKind = page.Kind,
             Tree = tree,
             Favorites = favorites,
+            Blocks = allBlocks,
+            IsEmpty = BlocksRepository.IsEmptyPage(allBlocks),
         };
     }
 }

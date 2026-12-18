@@ -1,9 +1,12 @@
+using System.Text.Json;
+using System.Threading.Channels;
 using NakedStack.Api.Agents;
 using NakedStack.Api.Ai;
 using NakedStack.Api.Data;
 using NakedStack.Api.Rag;
 using NakedStack.Api.Rendering;
 using NakedStack.Api.Skills;
+using NakedStack.Contracts;
 using NakedStack.Contracts.Ai;
 using NakedStack.Contracts.Chat;
 using NakedStack.Contracts.ConceptMap;
@@ -130,6 +133,84 @@ public static class AiEndpoints
             var parsed = BlockPrompts.ParseResponse(raw);
             var text = parsed.InlineResult ?? parsed.Reply;
             return Results.Ok(new InlineAiResponse { Text = text });
+        });
+
+        // Rielaborazione inline in streaming: invia i frammenti del testo rielaborato.
+        app.MapPost("/api/pages/{id}/ai/inline/stream", async (string id, InlineAiRequest body, LlmClient client, HttpContext http, CancellationToken ct) =>
+        {
+            if (string.IsNullOrWhiteSpace(body.BlockId) || string.IsNullOrWhiteSpace(body.SelectedText))
+            {
+                http.Response.StatusCode = StatusCodes.Status400BadRequest;
+                await http.Response.WriteAsJsonAsync(new { error = "block_id and selected_text are required" }, ct);
+                return;
+            }
+
+            var page = await PagesRepository.GetPageAsync(id, ct);
+            if (page is null)
+            {
+                http.Response.StatusCode = StatusCodes.Status404NotFound;
+                await http.Response.WriteAsJsonAsync(new { error = "Page not found" }, ct);
+                return;
+            }
+
+            http.Response.Headers.ContentType = "text/event-stream";
+            http.Response.Headers.CacheControl = "no-cache";
+            http.Response.Headers.Connection = "keep-alive";
+
+            var systemPrompt = BlockPrompts.BuildRewriteSelectionPrompt("it", "base", page.Title);
+            var instruction = body.Action switch
+            {
+                "improve" => "Migliora questo testo: mantieni il significato ma rendi la scrittura più chiara e precisa.",
+                "summarize" => "Riassumi questo testo in modo conciso.",
+                "continue" => "Continua questo testo in modo coerente con stile e contenuto esistenti.",
+                "ask" => body.CustomPrompt ?? string.Empty,
+                _ => body.CustomPrompt ?? string.Empty,
+            };
+            var message = $"{instruction}\n\nTesto: \"{body.SelectedText}\"";
+
+            var channel = Channel.CreateUnbounded<(string Event, string Data)>();
+            var parser = new BlockStreamParser(evt =>
+            {
+                if (evt.Kind == BlockStreamKinds.Inline && !string.IsNullOrEmpty(evt.Delta))
+                {
+                    channel.Writer.TryWrite(("token", JsonSerializer.Serialize(new { delta = evt.Delta }, NakedStackJson.Options)));
+                }
+            });
+
+            var writerTask = Task.Run(async () =>
+            {
+                await foreach (var (evt, data) in channel.Reader.ReadAllAsync(ct))
+                {
+                    await http.Response.WriteAsync($"event: {evt}\ndata: {data}\n\n", ct);
+                    await http.Response.Body.FlushAsync(ct);
+                }
+            }, ct);
+
+            try
+            {
+                var raw = await client.CompleteStreamingAsync(new[]
+                {
+                    new LlmClient.Message("system", systemPrompt),
+                    new LlmClient.Message("user", message),
+                }, new LlmClient.CompletionOptions { Temperature = 0.4, MaxTokens = 2048 }, parser.Push, ct);
+                parser.Complete();
+                channel.Writer.Complete();
+                await writerTask;
+
+                var parsed = BlockPrompts.ParseResponse(raw);
+                var text = parsed.InlineResult ?? parsed.Reply;
+                var resultJson = JsonSerializer.Serialize(new { text }, NakedStackJson.Options);
+                await http.Response.WriteAsync($"event: result\ndata: {resultJson}\n\n", ct);
+                await http.Response.Body.FlushAsync(ct);
+            }
+            catch (Exception ex)
+            {
+                channel.Writer.Complete();
+                try { await writerTask; } catch { /* lo stream potrebbe essere gia chiuso */ }
+                var errorJson = JsonSerializer.Serialize(new { error = ex.Message }, NakedStackJson.Options);
+                await http.Response.WriteAsync($"event: error\ndata: {errorJson}\n\n", ct);
+                await http.Response.Body.FlushAsync(ct);
+            }
         });
 
         // Chat sulla pagina: il Tutor usa il contenuto della pagina e la memoria vettoriale.

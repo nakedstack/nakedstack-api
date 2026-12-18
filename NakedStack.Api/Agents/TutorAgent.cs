@@ -44,7 +44,7 @@ public sealed class TutorAgent : IAgent
         messages.AddRange(context.History.Select(m => new LlmClient.Message(m.Role, m.Content)));
         messages.Add(new LlmClient.Message("user", context.Message));
 
-        var reply = await _client.CompleteAsync(messages, new LlmClient.CompletionOptions { Temperature = 0.7, MaxTokens = 2048 }, ct);
+        var reply = await _client.CompleteStreamingAsync(messages, new LlmClient.CompletionOptions { Temperature = 0.7, MaxTokens = 2048 }, context.OnToken, ct);
         await _search.IndexAnswerAsync(page.Id, context.Message, reply);
         return new AgentResult
         {

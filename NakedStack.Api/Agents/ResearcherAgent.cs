@@ -6,6 +6,7 @@ using NakedStack.Api.Rag;
 using NakedStack.Api.Rendering;
 using NakedStack.Api.Skills;
 using NakedStack.Contracts.Agents;
+using NakedStack.Contracts.Ai;
 using NakedStack.Contracts.Pages;
 using NakedStack.Contracts.Rag;
 
@@ -13,7 +14,8 @@ namespace NakedStack.Api.Agents;
 
 /// <summary>
 /// Ricercatore: cerca nella biblioteca, risponde su argomenti generali o nuovi.
-/// Se l'argomento esiste gia in una pagina la segnala; se e nuovo crea una nuova pagina strutturata.
+/// Se l'argomento esiste gia in una pagina la segnala o integra il contenuto;
+/// se e nuovo crea una nuova pagina strutturata.
 /// </summary>
 public sealed class ResearcherAgent : IAgent
 {
@@ -22,19 +24,25 @@ public sealed class ResearcherAgent : IAgent
     private readonly CreatePageSkill _createPage;
     private readonly PagePlacementDecider _placement;
     private readonly PageTopicMatcher _pageMatcher;
+    private readonly ParentPageIntegrationDecider _integration;
+    private readonly PageContentIntegrator _integrator;
 
     public ResearcherAgent(
         LlmClient client,
         SearchLibrarySkill search,
         CreatePageSkill createPage,
         PagePlacementDecider placement,
-        PageTopicMatcher pageMatcher)
+        PageTopicMatcher pageMatcher,
+        ParentPageIntegrationDecider integration,
+        PageContentIntegrator integrator)
     {
         _client = client;
         _search = search;
         _createPage = createPage;
         _placement = placement;
         _pageMatcher = pageMatcher;
+        _integration = integration;
+        _integrator = integrator;
     }
 
     public AgentInfo Info => new()
@@ -60,24 +68,16 @@ public sealed class ResearcherAgent : IAgent
         context.Trace.AddSkill(_search.Info, $"{chunks.Count} passaggi", searchSw.ElapsedMilliseconds);
 
         var existingPage = await _pageMatcher.FindExistingPageAsync(context.MemoryTitle ?? context.Message, chunks, null, ct);
-
-        // L'argomento esiste gia in una pagina oppure l'utente vuole solo una risposta: rispondi senza creare duplicati.
-        if (existingPage is not null || context.AnswerOnly)
+        if (existingPage is not null)
         {
-            var reply = await AnswerAsync(context, searchContext, ct);
-            await _search.IndexAnswerAsync(context.Page?.Id, context.Message, reply);
-            return new AgentResult
-            {
-                Reply = MarkdownRenderer.ToPlainText(reply),
-                ReplyBlocks = MarkdownRenderer.RenderDocument(reply),
-                Sources = chunks,
-                RelatedPage = existingPage is not null
-                    ? new RelatedPage { Id = existingPage.Id, Title = existingPage.Title }
-                    : null,
-            };
+            return await HandleExistingPageAsync(context, existingPage, searchContext, chunks, ct);
         }
 
-        // Argomento nuovo: genera una pagina strutturata e collocala nell'albero.
+        if (context.AnswerOnly)
+        {
+            return await AnswerOnlyAsync(context, searchContext, chunks, null, ct);
+        }
+
         var pages = await PagesRepository.GetPagesAsync(ct);
         var placementSw = Stopwatch.StartNew();
         var (parentId, parentTitle) = await _placement.ChooseParentAsync(
@@ -85,57 +85,80 @@ public sealed class ResearcherAgent : IAgent
             "Dove va collocata la nuova pagina nell'organizzazione per argomenti?", ct);
         context.Trace.AddJev("placement", "Collocazione", parentTitle ?? "radice", placementSw.ElapsedMilliseconds);
 
-        var systemPrompt = BlockPrompts.BuildNewPagePrompt(
-            context.Language, context.DetailLevel, "Nessuna pagina aperta", new List<Block>(), parentTitle);
-        var reference = BuildReferenceContext(context, searchContext);
-        if (reference.Length > 0)
+        var newContent = BuildNewContent(context.Message, searchContext);
+        if (!string.IsNullOrWhiteSpace(parentId))
         {
-            systemPrompt += $"\n\nCONTESTO DI RIFERIMENTO (usa queste informazioni per il contenuto, NON ripeterle testualmente):\n{reference}";
+            var parent = await PagesRepository.GetPageAsync(parentId, ct);
+            if (parent is not null && parent.Kind == PageKinds.Page)
+            {
+                var parentBlocks = await BlocksRepository.GetBlocksAsync(parent.Id, ct);
+                var decision = await _integration.DecideAsync(parent, parentBlocks, newContent, context, ct);
+                if (decision.Action == IntegrationActions.AnswerOnly)
+                {
+                    return await AnswerOnlyAsync(context, searchContext, chunks, parent, ct);
+                }
+                var outcome = await _integrator.ApplyDecisionAsync(parent, parentBlocks, newContent, decision, context, ct);
+                return BuildIntegrationResult(outcome, chunks, parent);
+            }
         }
 
-        var messages = new List<LlmClient.Message> { new("system", systemPrompt) };
-        messages.AddRange(context.History.Select(m => new LlmClient.Message(m.Role, m.Content)));
-        messages.Add(new LlmClient.Message("user", context.Message));
+        var created = await _integrator.CreatePageAsync(parentId, parentTitle, newContent, context, ct);
+        return BuildIntegrationResult(created, chunks, null);
+    }
 
-        var raw = await _client.CompleteAsync(messages, new LlmClient.CompletionOptions
+    private async Task<AgentResult> HandleExistingPageAsync(
+        AgentContext context,
+        Page existingPage,
+        string searchContext,
+        List<RagChunk> chunks,
+        CancellationToken ct)
+    {
+        var blocks = await BlocksRepository.GetBlocksAsync(existingPage.Id, ct);
+        var newContent = BuildNewContent(context.Message, searchContext);
+        var decision = await _integration.DecideAsync(existingPage, blocks, newContent, context, ct);
+        if (decision.Action == IntegrationActions.AnswerOnly)
         {
-            Temperature = 0.4,
-            MaxTokens = 4096,
-            Role = LlmRoles.Chat,
-        }, ct);
+            return await AnswerOnlyAsync(context, searchContext, chunks, existingPage, ct);
+        }
+        var outcome = await _integrator.ApplyDecisionAsync(existingPage, blocks, newContent, decision, context, ct);
+        return BuildIntegrationResult(outcome, chunks, existingPage);
+    }
 
-        var response = BlockPrompts.ParseResponse(raw);
-        var title = string.IsNullOrWhiteSpace(response.PageTitle)
-            ? await GenerateTitleAsync(context, response.Reply, ct)
-            : response.PageTitle!.Trim();
-        var drafts = response.BlockOps.SelectMany(op => op.Blocks).ToList();
-        if (drafts.Count == 0) drafts = MarkdownBlocks.ToBlocks(response.Reply);
-
-        var createSw = Stopwatch.StartNew();
-        var created = await _createPage.ExecuteAsync(new SkillContext
-        {
-            Title = title,
-            ParentId = parentId,
-            Blocks = drafts,
-            Language = context.Language,
-            Trace = context.Trace,
-        }, ct);
-        context.Trace.AddSkill(_createPage.Info, null, createSw.ElapsedMilliseconds);
-
-        var replyText = string.IsNullOrWhiteSpace(response.Reply) ? created.Message : response.Reply;
+    private async Task<AgentResult> AnswerOnlyAsync(
+        AgentContext context,
+        string searchContext,
+        List<RagChunk> chunks,
+        Page? relatedPage,
+        CancellationToken ct)
+    {
+        var reply = await AnswerAsync(context, searchContext, ct);
+        await _search.IndexAnswerAsync(context.Page?.Id, context.Message, reply);
         return new AgentResult
         {
-            Reply = MarkdownRenderer.ToPlainText(replyText),
-            ReplyBlocks = MarkdownRenderer.RenderDocument(replyText),
+            Reply = MarkdownRenderer.ToPlainText(reply),
+            ReplyBlocks = MarkdownRenderer.RenderDocument(reply),
             Sources = chunks,
-            Skill = created.ToOutcome(_createPage.Info),
+            RelatedPage = relatedPage is not null
+                ? new RelatedPage { Id = relatedPage.Id, Title = relatedPage.Title }
+                : null,
         };
     }
 
-    private static List<RagChunk> FilterForgottenPage(List<RagChunk> chunks, string? forgottenPageId)
+    private static AgentResult BuildIntegrationResult(
+        PageIntegrationOutcome outcome,
+        List<RagChunk> chunks,
+        Page? relatedPage)
     {
-        if (string.IsNullOrWhiteSpace(forgottenPageId)) return chunks;
-        return chunks.Where(c => c.PageId != forgottenPageId).ToList();
+        var reply = string.IsNullOrWhiteSpace(outcome.Reply) ? "Ho aggiornato la biblioteca." : outcome.Reply;
+        return new AgentResult
+        {
+            Reply = MarkdownRenderer.ToPlainText(reply),
+            ReplyBlocks = MarkdownRenderer.RenderDocument(reply),
+            Sources = chunks,
+            Skill = outcome.Skill,
+            RelatedPage = outcome.RelatedPage
+                ?? (relatedPage is not null ? new RelatedPage { Id = relatedPage.Id, Title = relatedPage.Title } : null),
+        };
     }
 
     private async Task<string> AnswerAsync(AgentContext context, string searchContext, CancellationToken ct)
@@ -147,44 +170,21 @@ public sealed class ResearcherAgent : IAgent
         messages.AddRange(context.History.Select(m => new LlmClient.Message(m.Role, m.Content)));
         messages.Add(new LlmClient.Message("user", context.Message));
 
-        return await _client.CompleteAsync(messages, new LlmClient.CompletionOptions { Temperature = 0.7, MaxTokens = 2048 }, ct);
+        return await _client.CompleteStreamingAsync(messages, new LlmClient.CompletionOptions { Temperature = 0.7, MaxTokens = 2048 }, context.OnToken, ct);
     }
+
+    private static string BuildNewContent(string message, string searchContext)
+        => string.IsNullOrWhiteSpace(searchContext)
+            ? message
+            : $"{message}\n\nCONTESTO DI RIFERIMENTO:\n{searchContext}";
 
     private static string BuildReferenceContext(AgentContext context, string searchContext)
         => string.Join("\n\n", new[] { context.BuildMemoryContext(), context.ExtraContext ?? string.Empty, searchContext }.Where(s => s.Length > 0));
 
-    private static string? CleanTitle(string? title)
+    private static List<RagChunk> FilterForgottenPage(List<RagChunk> chunks, string? forgottenPageId)
     {
-        if (string.IsNullOrWhiteSpace(title)) return null;
-        var cleaned = title.Trim();
-        var prefixes = new[]
-        {
-            "Riprendiamo l'argomento:", "Riprendiamo l'argomento",
-            "Riprendi l'argomento:", "Riprendi l'argomento",
-        };
-        foreach (var prefix in prefixes)
-        {
-            if (cleaned.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-            {
-                cleaned = cleaned[prefix.Length..].Trim();
-                break;
-            }
-        }
-        cleaned = cleaned.Trim(' ', '?', '!', '.');
-        return cleaned.Length > 0 ? cleaned : null;
-    }
-
-    private async Task<string> GenerateTitleAsync(AgentContext context, string reply, CancellationToken ct)
-    {
-        var topic = CleanTitle(context.MemoryTitle) ?? CleanTitle(context.Message) ?? context.Message;
-        var prompt = Prompts.BuildTitlePrompt(topic, reply);
-        var title = (await _client.CompleteAsync(new[]
-        {
-            new LlmClient.Message("system", "Sei un assistente che genera titoli concisi per argomenti di studio. Rispondi SOLO con il titolo."),
-            new LlmClient.Message("user", prompt),
-        }, new LlmClient.CompletionOptions { Temperature = 0.5, MaxTokens = 60 }, ct)).Trim();
-        var cleaned = CleanTitle(title) ?? topic;
-        return cleaned.Length > 0 ? cleaned : "Argomento";
+        if (string.IsNullOrWhiteSpace(forgottenPageId)) return chunks;
+        return chunks.Where(c => c.PageId != forgottenPageId).ToList();
     }
 
     private static string BuildPlacementState(List<Page> pages, string message)

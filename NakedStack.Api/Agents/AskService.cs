@@ -1,5 +1,6 @@
 using NakedStack.Api.Data;
 using NakedStack.Contracts.Agents;
+using NakedStack.Contracts.Ai;
 using NakedStack.Contracts.Pages;
 
 namespace NakedStack.Api.Agents;
@@ -16,7 +17,12 @@ public sealed class AskService
         _detailLevel = detailLevel;
     }
 
-    public async Task<AskResponse> AskAsync(AskRequest body, WorkTrace trace, CancellationToken ct)
+    public async Task<AskResponse> AskAsync(
+        AskRequest body,
+        WorkTrace trace,
+        CancellationToken ct,
+        Action<string>? onToken = null,
+        Action<BlockStreamEvent>? onBlockStream = null)
     {
         Page? page = null;
         List<Block> blocks = new();
@@ -60,6 +66,8 @@ public sealed class AskService
             MemorySourceId = memorySourceId,
             MemoryPageId = memoryPageId,
             Trace = trace,
+            OnToken = onToken,
+            OnBlockStream = onBlockStream,
         };
 
         // JEV decide il livello di dettaglio della richiesta.

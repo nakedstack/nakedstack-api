@@ -32,14 +32,22 @@ public sealed class TopicScopeDecider
         try
         {
             var state = BuildState(context);
-            var offTopic = await _jev.PredicateAsync(
-                state,
-                "il messaggio dell'utente riguarda un argomento diverso da quello della pagina aperta",
-                "il messaggio tratta un argomento distinto, non collegato al tema della pagina aperta",
-                "il messaggio riguarda la pagina aperta, il suo argomento o un suo approfondimento",
-                ct);
-            var isOffTopic = offTopic >= OffTopicThreshold;
-            context.Trace.AddJev("topic_scope", "Pertinenza alla pagina", isOffTopic ? "fuori tema" : "in tema", sw.ElapsedMilliseconds);
+            var scores = await _jev.PredicatesAsync(state, new Dictionary<string, (string Predicate, string TrueCriteria, string FalseCriteria)>
+            {
+                ["off_topic"] = (
+                    "il messaggio dell'utente riguarda un argomento diverso da quello della pagina aperta",
+                    "il messaggio tratta un argomento distinto, non collegato al tema della pagina aperta",
+                    "il messaggio riguarda la pagina aperta, il suo argomento o un suo approfondimento"),
+                ["deepening"] = (
+                    "il messaggio dell'utente e un approfondimento della pagina aperta",
+                    "il messaggio chiede di approfondire, completare o correggere un contenuto della pagina aperta",
+                    "il messaggio non riguarda la pagina aperta"),
+            }, ct);
+            var offTopic = scores.GetValueOrDefault("off_topic");
+            var deepening = scores.GetValueOrDefault("deepening");
+            var isOffTopic = offTopic >= OffTopicThreshold && deepening < 0.6;
+            var detail = isOffTopic ? "fuori tema" : deepening >= 0.6 ? "approfondimento" : "in tema";
+            context.Trace.AddJev("topic_scope", "Pertinenza alla pagina", detail, sw.ElapsedMilliseconds);
             if (!isOffTopic) return new TopicScopeDecision(false, false);
 
             var choiceSw = Stopwatch.StartNew();
